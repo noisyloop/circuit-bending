@@ -1,0 +1,18 @@
+[package]
+name = "circuit-bending"
+description = "A live circuit-bent noise instrument for Linux: keyboard, mouse and MIDI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["midi"]
+midi = ["dep:midir"]
+
+[dependencies]
+bent-core = { path = "../bent-core" }
+cpal = "0.15"
+rtrb = "0.3"
+winit = "0.30"
+softbuffer = "0.4"
+midir = { version = "0.10", optional = true }

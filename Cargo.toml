@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/bent-core", "crates/circuit-bending"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
