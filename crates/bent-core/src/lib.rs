@@ -517,6 +517,25 @@ impl Engine {
         self.p
     }
 
+    /// Replace the loop and bend points outright (no glide), e.g. to bounce a
+    /// copy of what is playing somewhere else.
+    pub fn load(&mut self, pattern: &[Option<u8>], knobs: [f32; 6]) {
+        let n = pattern.len().clamp(1, MAX_STEPS);
+        self.pattern[..n].copy_from_slice(&pattern[..n]);
+        self.len = n;
+        self.step = 0;
+        for i in 0..6 {
+            self.knobs[i] = knobs[i].clamp(0.0, 100.0);
+            self.target[i] = self.knobs[i];
+        }
+        self.p = params(&self.knobs, self.sr);
+    }
+
+    /// Samples in one pass of the loop at the current clock.
+    pub fn loop_samples(&self) -> usize {
+        self.len * self.p.step_len as usize
+    }
+
     fn short_it(&mut self, seed: u32) {
         let mut r = Rng::new(seed);
         for s in self.pattern.iter_mut() {

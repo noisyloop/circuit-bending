@@ -1,2 +1,6 @@
 target/
 *.wav
+pkg/src/
+pkg/pkg/
+pkg/*.pkg.tar.zst
+dist/

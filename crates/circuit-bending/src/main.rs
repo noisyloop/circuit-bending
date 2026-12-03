@@ -3,6 +3,7 @@
 //! It is a simulation: nothing here touches real hardware.
 
 mod audio;
+mod export;
 mod font;
 mod midi;
 mod ui;
@@ -66,6 +67,7 @@ struct App {
     scope: Vec<f32>,
     shared: Arc<audio::Shared>,
     learn: Arc<midi::Learn>,
+    export: Arc<export::Status>,
     _audio: audio::Output,
 
     circuit: u8,
@@ -191,6 +193,14 @@ impl App {
                 self.recording = false;
                 self.send(Command::SetRecording(false));
                 self.send(Command::Panic);
+            }
+            (F9, true) if !self.opts.kiosk => {
+                let on = !self.shared.taking.load(Relaxed);
+                self.shared.taking.store(on, Relaxed);
+            }
+            (F8, true) if !self.opts.kiosk => {
+                let s = self.rand();
+                export::bounce(&self.shared, self.export.clone(), s);
             }
             (F10, true) => self.help = !self.help,
             (F11, true) if !self.opts.kiosk => {
@@ -320,6 +330,16 @@ impl App {
             kiosk: self.opts.kiosk,
             attract: self.attract,
             help: self.help,
+            take_secs: self.shared.taking.load(Relaxed).then(|| self.export.take_secs.load(Relaxed)),
+            bounce_pct: self.export.bouncing.load(Relaxed).then(|| self.export.bounce_pct.load(Relaxed)),
+            toast: self
+                .export
+                .toast
+                .lock()
+                .ok()
+                .and_then(|t| t.clone())
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(6))
+                .map(|(m, _)| m),
         };
         ui::draw(&mut ui::Canvas { px: &mut self.fb, w, h }, &view);
         if let Ok(mut buf) = g.surface.buffer_mut() {
@@ -377,6 +397,15 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // close a take properly instead of leaving a broken file behind
+        self.shared.taking.store(false, Relaxed);
+        let t = Instant::now();
+        while self.export.writing.load(Relaxed) && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.tick_attract();
         let now = Instant::now();
@@ -412,7 +441,10 @@ fn main() {
                      usage: circuit-bending [--fullscreen] [--kiosk]\n\n\
                      --fullscreen  start fullscreen (F11 toggles)\n\
                      --kiosk       fullscreen, can't be closed by accident (Ctrl+Alt+Shift+Q quits),\n\
-                     \x20             volume capped, plays itself when nobody has touched it for 3 minutes\n\n\
+                     \x20             volume capped, no exporting, plays itself when nobody has touched it\n\
+                     \x20             for 3 minutes\n\n\
+                     F9 records a take, F8 bounces the loop. Files go to ~/Music/circuit-bending\n\
+                     (or $CIRCUIT_BENDING_DIR).\n\n\
                      Press F10 in the app for the controls. MIDI controllers are picked up automatically."
                 );
                 return;
@@ -425,8 +457,13 @@ fn main() {
     let (ui_tx, ui_rx) = rtrb::RingBuffer::new(1024);
     let (midi_tx, midi_rx) = rtrb::RingBuffer::new(1024);
     let (scope_tx, scope_rx) = rtrb::RingBuffer::new(SCOPE_LEN * 4);
+    // a few seconds of slack between the audio thread and the disk
+    let (take_tx, take_rx) = rtrb::RingBuffer::new(192_000 * 4);
+    let export_status = Arc::new(export::Status::new());
+    export::spawn_take_writer(take_rx, shared.clone(), export_status.clone());
 
-    let output = audio::start(ui_rx, midi_rx, scope_tx, shared.clone());
+    let taps = audio::Taps { scope: scope_tx, take: take_tx };
+    let output = audio::start(ui_rx, midi_rx, taps, shared.clone());
     midi::spawn(midi_tx, shared.clone(), learn.clone());
 
     let seed = std::time::SystemTime::now()
@@ -445,6 +482,7 @@ fn main() {
         scope: Vec::with_capacity(SCOPE_LEN * 2),
         shared,
         learn,
+        export: export_status,
         _audio: output,
         circuit: 0,
         keys: HashMap::new(),
