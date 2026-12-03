@@ -1,0 +1,769 @@
+//! bent-core: a circuit-bent noise engine.
+//!
+//! One byte per step: the top 3 bits pick one of eight broken circuits, the low
+//! 5 bits pick where on that circuit it is touched. Everything runs sample by
+//! sample with fixed-size buffers and no allocation, so the same code can later
+//! run on a microcontroller.
+
+#![no_std]
+
+use libm::{expf, floorf, powf, roundf, sinf, tanhf};
+
+pub const NAMES: [&str; 8] = [
+    "BYTEBEAT",
+    "CHIRP",
+    "SAMPLE+HOLD",
+    "RING",
+    "STUCK BUFFER",
+    "FM SCREAM",
+    "DEAD BATTERY",
+    "SHORT CIRCUIT",
+];
+
+pub const KNOB_NAMES: [&str; 6] = [
+    "CLOCK",
+    "PITCH WIRE",
+    "BIT ROT",
+    "SAMPLE STARVE",
+    "FEEDBACK LOOP",
+    "STUTTER",
+];
+
+pub const DEFAULT_KNOBS: [u8; 6] = [40, 50, 35, 20, 30, 15];
+
+/// Longest loop, in steps.
+pub const MAX_STEPS: usize = 64;
+/// How many keys / notes can be held at once.
+pub const MAX_HELD: usize = 16;
+
+const VBUF: usize = 4096; // stuck buffer + comb line (13.75 Hz at 48 kHz fits)
+const STUT: usize = 8192; // stutter slice
+const DLINE: usize = 32768; // feedback delay line
+const TAU: f32 = 6.283_185_5;
+
+/* ---------------------------------------------------------------- PRNG */
+
+/// xorshift32: tiny, fast, deterministic.
+#[derive(Clone, Copy)]
+pub struct Rng(u32);
+
+impl Rng {
+    pub fn new(seed: u32) -> Self {
+        Rng(if seed == 0 { 0x9e37_79b9 } else { seed })
+    }
+    #[inline]
+    pub fn next_u32(&mut self) -> u32 {
+        let mut s = self.0;
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        self.0 = s;
+        s
+    }
+    /// 0.0 ..< 1.0
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 / 16_777_216.0
+    }
+    #[inline]
+    fn bi(&mut self) -> f32 {
+        self.next_f32() * 2.0 - 1.0
+    }
+}
+
+/* ---------------------------------------------------------------- knobs */
+
+/// What the six bend points mean, at a given sample rate.
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    pub step_ms: f32,
+    pub step_len: u32,
+    pub pitch: f32,
+    pub bits: u32,
+    pub hold: u32,
+    pub fb: f32,
+    pub stut: f32,
+}
+
+pub fn params(k: &[f32; 6], sr: f32) -> Params {
+    let step_ms = 45.0 * powf(9.0, (100.0 - k[0]) / 100.0); // 45..405 ms
+    Params {
+        step_ms,
+        step_len: ((sr * step_ms / 1000.0) as u32).max(64),
+        pitch: powf(2.0, (k[1] - 50.0) / 25.0), // 1/4x..4x
+        bits: (roundf(16.0 - k[2] * 0.15) as i32).clamp(1, 16) as u32,
+        hold: (roundf(powf(48.0, k[3] / 100.0)) as u32).max(1), // 1..48 samples
+        fb: k[4] / 100.0 * 0.93,
+        stut: k[5] / 100.0,
+    }
+}
+
+/* ---------------------------------------------------------------- voices */
+
+#[inline]
+fn sq(x: f32) -> f32 {
+    if x - floorf(x) < 0.5 {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+#[inline]
+fn wrap(x: f32) -> f32 {
+    x - floorf(x)
+}
+
+/// One broken circuit being touched. Lives for one step.
+pub struct Voice {
+    active: bool,
+    kind: u8,
+    point: u8,
+    sr: f32,
+    i: u32,
+    len: u32,
+    gain: f32,
+    f: f32,
+    ph: f32,
+    ph2: f32,
+    val: f32,
+    cnt: u32,
+    mute: u32,
+    bl: usize,
+    reroll: u32,
+    ratio: f32,
+    dens: f32,
+    buf: [f32; VBUF],
+    stut_slice: u32,
+    stut: [f32; STUT],
+}
+
+impl Voice {
+    pub const fn new() -> Self {
+        Voice {
+            active: false,
+            kind: 0,
+            point: 0,
+            sr: 48_000.0,
+            i: 0,
+            len: 1,
+            gain: 1.0,
+            f: 55.0,
+            ph: 0.0,
+            ph2: 0.0,
+            val: 0.0,
+            cnt: 0,
+            mute: 0,
+            bl: 8,
+            reroll: 1,
+            ratio: 1.0,
+            dens: 0.0,
+            buf: [0.0; VBUF],
+            stut_slice: 0,
+            stut: [0.0; STUT],
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Touch circuit `byte >> 5` at point `byte & 31` for `len` samples.
+    pub fn trigger(&mut self, byte: u8, len: u32, sr: f32, gain: f32, stutter: bool, r: &mut Rng) {
+        self.active = true;
+        self.kind = byte >> 5;
+        self.point = byte & 31;
+        self.sr = sr;
+        self.i = 0;
+        self.len = len.max(64);
+        self.gain = gain;
+        let p = self.point as f32;
+        self.f = 55.0 * powf(2.0, p / 6.0);
+        self.ph = 0.0;
+        self.ph2 = 0.0;
+        self.val = 0.0;
+        self.cnt = 0;
+        self.mute = 0;
+        match self.kind {
+            3 => self.ratio = 1.0 + wrap(p * 0.618) * 2.7,
+            4 => {
+                self.bl = ((roundf(sr / self.f) as usize).max(8)).min(VBUF);
+                self.reroll = (self.len + 3) / 4;
+            }
+            5 => self.ratio = 3.17 + p * 0.13,
+            7 => {
+                self.bl = ((roundf(sr / self.f) as usize).max(2)).min(VBUF);
+                self.dens = 0.0004 + p * 0.0003;
+                self.buf[..self.bl].fill(0.0);
+            }
+            _ => {}
+        }
+        self.stut_slice = if stutter {
+            let div = 4 + (r.next_f32() * 12.0) as u32;
+            (self.len / div).clamp(64, STUT as u32)
+        } else {
+            0
+        };
+    }
+
+    /// Next sample. `pm` is the live pitch multiplier.
+    pub fn next(&mut self, pm: f32, r: &mut Rng) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let i = self.i;
+        let len = self.len;
+        if i >= len {
+            self.active = false;
+            return 0.0;
+        }
+
+        // stutter: the first slice repeats until the step ends
+        let s = self.stut_slice;
+        let x = if s > 0 && i >= s {
+            self.stut[(i % s) as usize]
+        } else {
+            let v = self.raw(pm, r);
+            if s > 0 {
+                self.stut[i as usize] = v;
+            }
+            v
+        };
+
+        // a hard click in, a short fade out: switched, not played
+        let left = len - 1 - i;
+        let fade = if left < 220 { left as f32 / 220.0 } else { 1.0 };
+        self.i += 1;
+        x * fade * self.gain
+    }
+
+    fn raw(&mut self, pm: f32, r: &mut Rng) -> f32 {
+        let sr = self.sr;
+        let i = self.i;
+        let t01 = i as f32 / self.len as f32;
+        let f = self.f * pm;
+        let p = self.point as u32;
+        match self.kind {
+            0 => {
+                // bytebeat
+                let sh = 3 + (p & 7);
+                let sh2 = 6 + (p >> 3);
+                let t = ((i as f32 * 8000.0 * pm / sr) as u32).wrapping_add(p * 997);
+                let x = (t.wrapping_mul((t >> sh) | (t >> sh2)) ^ (t >> 4)) & 255;
+                x as f32 / 128.0 - 1.0
+            }
+            1 => {
+                // chirp that falls through the floor and aliases
+                let top = f * 24.0;
+                self.ph = wrap(self.ph + top * expf(-t01 * (4.0 + p as f32 / 4.0)) / sr);
+                if sinf(self.ph * TAU) > 0.2 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            2 => {
+                // sample and hold noise
+                if self.cnt == 0 {
+                    self.val = r.bi();
+                    self.cnt = (roundf(sr / (f * 2.0)) as u32).max(1);
+                }
+                self.cnt -= 1;
+                self.val * expf(-t01 * 3.0)
+            }
+            3 => {
+                // ring mod of two squares at a bad ratio
+                self.ph = wrap(self.ph + f / sr);
+                self.ph2 = wrap(self.ph2 + f * self.ratio / sr);
+                sq(self.ph) * sq(self.ph2) * (1.0 - t01)
+            }
+            4 => {
+                // a tiny noise buffer stuck on repeat, re-rolled four times
+                if i % self.reroll == 0 {
+                    for v in self.buf[..self.bl].iter_mut() {
+                        *v = r.bi();
+                    }
+                }
+                self.buf[i as usize % self.bl]
+            }
+            5 => {
+                // FM with too much index
+                let idx = 8.0 + p as f32;
+                self.ph2 = wrap(self.ph2 + f * self.ratio / sr);
+                self.ph = wrap(self.ph + f / sr);
+                sinf(TAU * self.ph + idx * expf(-t01 * 2.0) * sinf(TAU * self.ph2))
+            }
+            6 => {
+                // dead battery: drooping square with dropouts
+                self.ph += f * (1.0 - 0.75 * t01) / sr;
+                if self.mute > 0 {
+                    self.mute -= 1;
+                } else if r.next_f32() < 0.0015 {
+                    self.mute = (r.next_f32() * 900.0) as u32;
+                }
+                if self.mute > 0 {
+                    0.0
+                } else {
+                    sq(self.ph) * (0.6 + 0.4 * sq(self.ph * 0.013))
+                }
+            }
+            _ => {
+                // short circuit: random sparks into a ringing comb
+                let spark = if i == 0 {
+                    if r.next_f32() < 0.5 { 1.8 } else { -1.8 } // always one spark on contact
+                } else if r.next_f32() < self.dens {
+                    r.bi() * 2.0
+                } else {
+                    0.0
+                };
+                let k = i as usize % self.bl;
+                let y = spark + self.buf[k] * 0.97;
+                self.buf[k] = y;
+                tanhf(y)
+            }
+        }
+    }
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/* ---------------------------------------------------------------- engine */
+
+/// Everything the outside world can do to the engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    /// A contact is touched (key down / note on). Velocity 0..1.
+    Touch(u8, f32),
+    /// A contact is let go.
+    Release(u8),
+    /// Set a bend point (0..5) to 0..100.
+    Knob(u8, f32),
+    /// Reset all bend points to their defaults.
+    ResetKnobs,
+    /// A burst of sparks straight into the output, 0..1.
+    Spark(f32),
+    /// Extra feedback on top of the knob, decays on its own (mouse speed).
+    FeedbackBoost(f32),
+    /// -1..1, +-1 octave.
+    PitchBend(f32),
+    /// Fill the loop with random bytes. The value is a seed.
+    ShortIt(u32),
+    /// Start / stop the loop.
+    SetPlaying(bool),
+    TogglePlaying,
+    /// Held contacts are written into the loop while it plays.
+    SetRecording(bool),
+    /// Burn out the current step (make it silent).
+    BurnStep,
+    /// Change the loop length by +-n steps.
+    LoopLength(i8),
+    /// Contacts stay touched after you let go.
+    SetLatch(bool),
+    /// Every step stutters while this is on.
+    SetStutterHold(bool),
+    /// Master volume 0..1.
+    Volume(f32),
+    /// Kill everything now.
+    Panic,
+    /// MIDI clock: 24 per quarter note.
+    ClockTick,
+    ClockStart,
+    ClockStop,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    byte: u8,
+    vel: f32,
+    down: bool,
+}
+
+pub struct Engine {
+    sr: f32,
+    rng: Rng,
+    knobs: [f32; 6],
+    target: [f32; 6],
+    p: Params,
+    pitch_bend: f32,
+    fb_boost: f32,
+    volume: f32,
+
+    pattern: [Option<u8>; MAX_STEPS],
+    len: usize,
+    step: usize,
+    shown_step: usize,
+    playing: bool,
+    recording: bool,
+    latch: bool,
+    stutter_hold: bool,
+
+    held: [Held; MAX_HELD],
+    nheld: usize,
+    arp: usize,
+    last_byte: Option<u8>,
+    bridged: bool,
+
+    a: Voice,
+    b: Voice,
+    countdown: u32,
+    spark: u32,
+    spark_amt: f32,
+
+    ext_clock: bool,
+    ticks: u32,
+    since_tick: u32,
+    tick_len: u32,
+
+    hold_cnt: u32,
+    held_val: f32,
+    dline: [f32; DLINE],
+    dpos: usize,
+    dc_x: f32,
+    dc_y: f32,
+    env: f32,
+    sub: u32,
+}
+
+impl Engine {
+    /// The engine is large (the buffers); keep it on the heap on desktop.
+    pub fn new(sr: f32, seed: u32) -> Self {
+        let mut k = [0.0; 6];
+        for (d, s) in k.iter_mut().zip(DEFAULT_KNOBS) {
+            *d = s as f32;
+        }
+        let mut e = Engine {
+            sr,
+            rng: Rng::new(seed),
+            knobs: k,
+            target: k,
+            p: params(&k, sr),
+            pitch_bend: 0.0,
+            fb_boost: 0.0,
+            volume: 0.8,
+            pattern: [None; MAX_STEPS],
+            len: 16,
+            step: 0,
+            shown_step: 0,
+            playing: false,
+            recording: false,
+            latch: false,
+            stutter_hold: false,
+            held: [Held { byte: 0, vel: 0.0, down: false }; MAX_HELD],
+            nheld: 0,
+            arp: 0,
+            last_byte: None,
+            bridged: false,
+            a: Voice::new(),
+            b: Voice::new(),
+            countdown: 0,
+            spark: 0,
+            spark_amt: 0.0,
+            ext_clock: false,
+            ticks: 0,
+            since_tick: 0,
+            tick_len: 0,
+            hold_cnt: 0,
+            held_val: 0.0,
+            dline: [0.0; DLINE],
+            dpos: 0,
+            dc_x: 0.0,
+            dc_y: 0.0,
+            env: 0.0,
+            sub: 0,
+        };
+        e.short_it(seed ^ 0x5bd1_e995);
+        e
+    }
+
+    /* ---- read-only views for a UI ---- */
+    pub fn pattern(&self) -> &[Option<u8>] {
+        &self.pattern[..self.len]
+    }
+    pub fn step(&self) -> usize {
+        self.shown_step
+    }
+    pub fn loop_len(&self) -> usize {
+        self.len
+    }
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+    pub fn latch(&self) -> bool {
+        self.latch
+    }
+    pub fn ext_clock(&self) -> bool {
+        self.ext_clock
+    }
+    pub fn knobs(&self) -> [f32; 6] {
+        self.target
+    }
+    pub fn last_byte(&self) -> Option<u8> {
+        self.last_byte
+    }
+    pub fn bridged(&self) -> bool {
+        self.bridged
+    }
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+    pub fn params(&self) -> Params {
+        self.p
+    }
+
+    fn short_it(&mut self, seed: u32) {
+        let mut r = Rng::new(seed);
+        for s in self.pattern.iter_mut() {
+            *s = if r.next_f32() < 0.1 { None } else { Some(r.next_u32() as u8) };
+        }
+    }
+
+    pub fn command(&mut self, c: Command) {
+        match c {
+            Command::Touch(byte, vel) => {
+                let was_empty = self.nheld == 0;
+                if let Some(h) = self.held[..self.nheld].iter_mut().find(|h| h.byte == byte) {
+                    h.down = true;
+                    h.vel = vel;
+                } else if self.nheld < MAX_HELD {
+                    self.held[self.nheld] = Held { byte, vel, down: true };
+                    self.nheld += 1;
+                }
+                // first contact sounds right away instead of waiting for the next step
+                if was_empty && !self.ext_clock {
+                    self.countdown = 0;
+                }
+            }
+            Command::Release(byte) => {
+                if let Some(h) = self.held[..self.nheld].iter_mut().find(|h| h.byte == byte) {
+                    h.down = false;
+                }
+                if !self.latch {
+                    self.drop_released();
+                }
+            }
+            Command::Knob(i, v) => {
+                if let Some(t) = self.target.get_mut(i as usize) {
+                    *t = v.clamp(0.0, 100.0);
+                }
+            }
+            Command::ResetKnobs => {
+                for (t, d) in self.target.iter_mut().zip(DEFAULT_KNOBS) {
+                    *t = d as f32;
+                }
+                self.pitch_bend = 0.0;
+            }
+            Command::Spark(a) => {
+                self.spark = (self.sr * 0.03) as u32;
+                self.spark_amt = a.clamp(0.0, 1.0);
+            }
+            Command::FeedbackBoost(a) => self.fb_boost = (self.fb_boost + a).clamp(0.0, 0.6),
+            Command::PitchBend(b) => self.pitch_bend = b.clamp(-1.0, 1.0),
+            Command::ShortIt(seed) => self.short_it(seed),
+            Command::SetPlaying(p) => self.set_playing(p),
+            Command::TogglePlaying => self.set_playing(!self.playing),
+            Command::SetRecording(r) => self.recording = r,
+            Command::BurnStep => {
+                let s = self.shown_step.min(self.len - 1);
+                self.pattern[s] = None;
+            }
+            Command::LoopLength(d) => {
+                self.len = (self.len as i32 + d as i32).clamp(1, MAX_STEPS as i32) as usize;
+                self.step %= self.len;
+            }
+            Command::SetLatch(l) => {
+                self.latch = l;
+                if !l {
+                    self.drop_released();
+                }
+            }
+            Command::SetStutterHold(s) => self.stutter_hold = s,
+            Command::Volume(v) => self.volume = v.clamp(0.0, 1.0),
+            Command::Panic => {
+                self.playing = false;
+                self.nheld = 0;
+                self.a.active = false;
+                self.b.active = false;
+                self.dline.fill(0.0);
+                self.fb_boost = 0.0;
+                self.spark = 0;
+            }
+            Command::ClockStart => {
+                self.ext_clock = true;
+                self.ticks = 0;
+                self.step = 0;
+                self.playing = true;
+                self.countdown = u32::MAX;
+            }
+            Command::ClockStop => self.playing = false,
+            Command::ClockTick => {
+                if self.since_tick < self.sr as u32 {
+                    self.tick_len = self.since_tick;
+                }
+                self.since_tick = 0;
+                self.ext_clock = true;
+                if self.ticks % 6 == 0 {
+                    self.advance(); // sixteenth notes
+                }
+                self.ticks = self.ticks.wrapping_add(1);
+            }
+        }
+    }
+
+    fn set_playing(&mut self, p: bool) {
+        if p && !self.playing {
+            self.step = 0;
+            self.countdown = 0;
+        }
+        self.playing = p;
+    }
+
+    fn drop_released(&mut self) {
+        let mut n = 0;
+        for i in 0..self.nheld {
+            if self.held[i].down {
+                self.held[n] = self.held[i];
+                n += 1;
+            }
+        }
+        self.nheld = n;
+    }
+
+    fn cur_step_len(&self) -> u32 {
+        if self.ext_clock && self.tick_len > 0 {
+            (self.tick_len * 6).max(64)
+        } else {
+            self.p.step_len
+        }
+    }
+
+    /// One step of the sequencer: what gets touched now.
+    fn advance(&mut self) {
+        let len = self.cur_step_len();
+        let stutter = self.stutter_hold || self.rng.next_f32() < self.p.stut;
+        let sr = self.sr;
+        let mut hit: Option<u8> = None;
+        self.bridged = false;
+
+        if self.nheld > 0 {
+            let n = self.nheld;
+            let h = self.held[self.arp % n];
+            hit = Some(h.byte);
+            self.a.trigger(h.byte, len, sr, 0.4 + 0.6 * h.vel, stutter, &mut self.rng);
+            if n >= 2 {
+                // two contacts touched at once bridge into each other
+                let h2 = self.held[(self.arp + 1) % n];
+                self.b.trigger(h2.byte, len, sr, 1.0, false, &mut self.rng);
+                self.bridged = true;
+            } else {
+                self.b.active = false;
+            }
+            self.arp = self.arp.wrapping_add(1);
+            if self.playing && self.recording {
+                self.pattern[self.step] = Some(h.byte);
+            }
+        } else if self.playing {
+            if let Some(b) = self.pattern[self.step] {
+                hit = Some(b);
+                self.a.trigger(b, len, sr, 1.0, stutter, &mut self.rng);
+            }
+            self.b.active = false;
+        }
+
+        if hit.is_some() {
+            self.last_byte = hit;
+        }
+        if self.playing {
+            self.shown_step = self.step;
+            self.step = (self.step + 1) % self.len;
+        }
+    }
+
+    /// Fill `out` with mono samples.
+    pub fn process(&mut self, out: &mut [f32]) {
+        for o in out.iter_mut() {
+            *o = self.tick();
+        }
+    }
+
+    #[inline]
+    fn tick(&mut self) -> f32 {
+        // bend points glide instead of zipper; params refresh every 32 samples
+        if self.sub == 0 {
+            for (k, t) in self.knobs.iter_mut().zip(self.target.iter()) {
+                *k += (*t - *k) * 0.08;
+            }
+            self.p = params(&self.knobs, self.sr);
+            self.fb_boost *= 0.995;
+            self.sub = 32;
+        }
+        self.sub -= 1;
+
+        // clock
+        if self.ext_clock {
+            self.since_tick = self.since_tick.saturating_add(1);
+            if self.since_tick > self.sr as u32 / 2 {
+                self.ext_clock = false; // the drum machine went away
+                self.countdown = 0;
+            }
+        } else {
+            if self.countdown == 0 {
+                self.advance();
+                self.countdown = self.p.step_len;
+            }
+            self.countdown -= 1;
+        }
+
+        let pm = self.p.pitch * powf(2.0, self.pitch_bend);
+        let a = self.a.next(pm, &mut self.rng);
+        let mut x = if self.b.active {
+            let b = self.b.next(pm, &mut self.rng);
+            a * 0.35 + a * b * 1.1
+        } else {
+            a
+        };
+
+        if self.spark > 0 {
+            self.spark -= 1;
+            if self.rng.next_f32() < 0.25 {
+                x += self.rng.bi() * 1.5 * self.spark_amt;
+            }
+        }
+
+        // starve the sample rate
+        if self.hold_cnt == 0 {
+            self.held_val = x;
+            self.hold_cnt = self.p.hold;
+        }
+        self.hold_cnt -= 1;
+        x = self.held_val;
+
+        // rot the bits
+        let levels = (1u32 << (self.p.bits - 1)) as f32;
+        x = roundf(x * levels) / levels;
+
+        // a feedback delay one and a half steps long
+        let fb = (self.p.fb + self.fb_boost).min(0.97);
+        let dl = ((self.cur_step_len() as usize * 3) / 2).clamp(1, DLINE - 1);
+        let src = self.dline[(self.dpos + DLINE - dl) % DLINE];
+        let y = if fb > 0.001 { tanhf(x + src * fb * 1.1) } else { x };
+        self.dline[self.dpos] = y;
+        self.dpos = (self.dpos + 1) % DLINE;
+
+        // DC blocker, then a limiter so nobody's speakers (or ears) die
+        let d = y - self.dc_x + 0.995 * self.dc_y;
+        self.dc_x = y;
+        self.dc_y = d;
+        let v = d * self.volume;
+        let m = if v < 0.0 { -v } else { v };
+        self.env = if m > self.env { m } else { self.env * 0.9995 };
+        let g = if self.env > 0.85 { 0.85 / self.env } else { 1.0 };
+        (v * g).clamp(-0.95, 0.95)
+    }
+}

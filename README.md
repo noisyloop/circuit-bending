@@ -1,2 +1,114 @@
 # circuit-bending
-circuit bending 
+
+A live circuit-bent noise instrument for Linux, written in Rust.
+
+The back is off the toy. Eight broken circuits sit on the board: **BYTEBEAT**,
+**CHIRP**, **SAMPLE+HOLD**, **RING**, **STUCK BUFFER**, **FM SCREAM**,
+**DEAD BATTERY** and **SHORT CIRCUIT**. Each has 32 places you can touch it.
+Your keyboard is the board and your mouse is your hand. A MIDI controller is
+welcome but never needed.
+
+It is a simulation: everything is generated in software. It never touches real
+hardware, needs no root, and the output always runs through a DC blocker and a
+limiter.
+
+## Play
+
+| Keyboard | |
+|---|---|
+| `1`–`8` | pick a circuit |
+| `Q`…`P`, `A`…`;`, `Z`…`/`, `-`, `=` | touch one of its 32 points (hold) |
+| two or more held | bridge them: the circuits ring-modulate each other |
+| `Shift` (hold) | latch: contacts stay touched after you let go |
+| `Tab` (hold) | every step stutters |
+| `Enter` | play / stop the loop |
+| `Space` | SHORT IT: fill the loop with random bytes |
+| `` ` `` | record: held contacts are written into the loop |
+| `Backspace` | burn out the current step |
+| `PgUp` / `PgDn` | loop longer / shorter (1–64 steps) |
+| `0` | bend points back to normal |
+| `↑` / `↓` | volume |
+| `Esc` | panic: silence everything |
+| `F1`–`F6` + wheel | turn that bend point |
+| `F10` / `F11` / `Ctrl+Q` | help / fullscreen / quit |
+
+| Mouse | |
+|---|---|
+| left drag | sparks; X = pitch wire, Y = bit rot |
+| shaking while dragging | pushes it into feedback |
+| right drag | stutter; X = sample starve |
+| middle click | SHORT IT |
+| wheel | clock |
+
+Keys are read by position, so the layout works on any keyboard.
+
+### Bend points
+
+CLOCK (step length), PITCH WIRE, BIT ROT, SAMPLE STARVE, FEEDBACK LOOP, STUTTER.
+
+### MIDI (optional)
+
+Controllers are picked up automatically, including ones plugged in while it runs.
+
+- **Notes:** note *n* touches byte *n*×2 (16 notes per circuit). Velocity sets drive.
+- **Pitch bend:** the pitch wire, ±1 octave.
+- **CC 20–25:** the six bend points. **CC 1:** feedback.
+- **Learn:** hold `F1`–`F6` and move any knob on the controller.
+- **Clock / Start / Stop:** the loop follows your drum machine in sixteenths.
+
+## Build
+
+```sh
+# Arch / CachyOS
+sudo pacman -S --needed rust alsa-lib libxkbcommon-x11
+cargo run --release
+```
+
+Or install it as a package (it then shows up in pacman-based package managers too):
+
+```sh
+cd pkg && makepkg -si
+```
+
+On CachyOS you can tune it for your CPU by adding `RUSTFLAGS="-C target-cpu=x86-64-v3"`
+(or `native`) to `makepkg.conf`.
+
+Sound goes through ALSA, so on PipeWire (the CachyOS default) install
+`pipewire-alsa`. With no sound card it still runs, silently, which is handy for
+testing the UI.
+
+## Leave it running for anyone
+
+```sh
+circuit-bending --kiosk
+```
+
+Kiosk mode:
+
+- runs fullscreen and can't be closed by accident (`Ctrl+Alt+Shift+Q` quits)
+- caps the volume
+- after 3 minutes untouched, plays itself until someone walks up, then hands control back with the bend points reset
+
+To boot straight into it with [cage](https://github.com/cage-kiosk/cage):
+
+```sh
+sudo pacman -S cage
+sudo systemctl enable --now circuit-bending-kiosk@<user>.service
+```
+
+## Layout
+
+```
+crates/bent-core        no_std sound engine: circuits, bend chain, sequencer.
+                        No allocation, no OS, so it can move to a microcontroller later.
+crates/circuit-bending  the Linux app: audio (cpal), MIDI (midir), window (winit + softbuffer)
+pkg/                    PKGBUILD, .desktop entry, kiosk service
+```
+
+Render a test file without a sound card:
+
+```sh
+cargo run --release -p bent-core --example render -- out.wav 20
+```
+
+Build without MIDI: `cargo build --release --no-default-features`.

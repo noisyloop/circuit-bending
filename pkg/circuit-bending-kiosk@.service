@@ -1,0 +1,29 @@
+# Leave circuit-bending running fullscreen on tty7 for anyone to play.
+#   sudo systemctl enable --now circuit-bending-kiosk@<user>.service
+# <user> should be a plain account (not root) in the audio/video/input groups.
+# Ctrl+Alt+Shift+Q quits; the service brings it straight back. Stop it with:
+#   sudo systemctl disable --now circuit-bending-kiosk@<user>.service
+[Unit]
+Description=circuit-bending kiosk for %i
+After=systemd-user-sessions.service plymouth-quit-wait.service
+Conflicts=getty@tty7.service
+
+[Service]
+Type=simple
+User=%i
+PAMName=login
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty7
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=wayland
+# -s keeps Ctrl+Alt+F<n> working so you can always get back to a console
+ExecStart=/usr/bin/cage -s -- /usr/bin/circuit-bending --kiosk
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

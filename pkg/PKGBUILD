@@ -1,0 +1,45 @@
+# Maintainer: noisyloop
+# Builds the current checkout. From the repo root:  cd pkg && makepkg -si
+pkgname=circuit-bending
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A live circuit-bent noise instrument: keyboard, mouse and (optional) MIDI"
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'libxkbcommon' 'libxkbcommon-x11'
+         'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland')
+makedepends=('cargo')
+optdepends=('pipewire-alsa: play through PipeWire (default on CachyOS)'
+            'cage: run it as a kiosk with circuit-bending-kiosk@.service')
+options=('!lto')
+
+_root="$(realpath "$startdir/..")"
+
+prepare() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # CachyOS: set RUSTFLAGS="-C target-cpu=x86-64-v3" (or native) in makepkg.conf to tune it
+  cargo build --frozen --release -p circuit-bending
+}
+
+check() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --frozen --release
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/circuit-bending" "$pkgdir/usr/bin/circuit-bending"
+  install -Dm644 "$_root/pkg/circuit-bending.desktop" "$pkgdir/usr/share/applications/circuit-bending.desktop"
+  install -Dm644 "$_root/pkg/circuit-bending-kiosk@.service" "$pkgdir/usr/lib/systemd/system/circuit-bending-kiosk@.service"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$_root/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

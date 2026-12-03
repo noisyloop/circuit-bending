@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=circuit-bending
+GenericName=Noise Instrument
+Comment=Circuit-bend eight broken circuits with your keyboard, mouse and MIDI
+Exec=circuit-bending
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=noise;synth;circuit;bending;glitch;midi;

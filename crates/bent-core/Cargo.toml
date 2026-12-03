@@ -1,0 +1,9 @@
+[package]
+name = "bent-core"
+description = "no_std circuit-bent noise engine: eight broken circuits and a live bend chain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "0.2"
