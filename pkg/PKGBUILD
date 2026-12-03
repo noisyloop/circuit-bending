@@ -1,7 +1,7 @@
 # Maintainer: noisyloop
 # Builds the current checkout. From the repo root:  cd pkg && makepkg -si
 pkgname=circuit-bending
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="A live circuit-bent noise instrument: keyboard, mouse and (optional) MIDI"
 arch=('x86_64' 'aarch64')

@@ -88,9 +88,22 @@ cd pkg && makepkg -si
 On CachyOS you can tune it for your CPU by adding `RUSTFLAGS="-C target-cpu=x86-64-v3"`
 (or `native`) to `makepkg.conf`.
 
-Sound goes through ALSA, so on PipeWire (the CachyOS default) install
-`pipewire-alsa`. With no sound card it still runs, silently, which is handy for
-testing the UI.
+Sound goes out through PipeWire (via its ALSA plugin, `pipewire-alsa`, which
+CachyOS ships by default). With no sound card it still runs, silently, which is
+handy for testing the UI.
+
+### Prebuilt
+
+Every push to `main` is built on an Arch Linux container by GitHub Actions
+(the **build** workflow). Its artifacts hold a tarball with the binary and a
+`.pkg.tar.zst`:
+
+```sh
+sudo pacman -U circuit-bending-*.pkg.tar.zst
+```
+
+Tagging a version (`git tag v0.2.0 && git push --tags`) also publishes both on
+the Releases page.
 
 ## Leave it running for anyone
 
