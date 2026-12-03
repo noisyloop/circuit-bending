@@ -92,6 +92,11 @@ pub struct View<'a> {
     pub kiosk: bool,
     pub attract: bool,
     pub help: bool,
+    /// Some(seconds) while a take is recording.
+    pub take_secs: Option<u32>,
+    /// Some(percent) while bouncing.
+    pub bounce_pct: Option<u32>,
+    pub toast: Option<String>,
 }
 
 pub fn draw(cv: &mut Canvas, v: &View) {
@@ -168,6 +173,12 @@ pub fn draw(cv: &mut Canvas, v: &View) {
     tag(cv, ports > 0, &format!("MIDI {ports}"), 0x4a_c8_ff);
     tag(cv, !v.shared.audio_ok.load(Relaxed), "NO AUDIO DEVICE", HOT);
     tag(cv, v.attract, "TOUCH ANYTHING", 0xff_d2_3a);
+    if let Some(t) = v.take_secs {
+        tag(cv, true, &format!("* TAKE {}:{:02}", t / 60, t % 60), HOT);
+    }
+    if let Some(p) = v.bounce_pct {
+        tag(cv, true, &format!("BOUNCING {p}%"), 0xff_d2_3a);
+    }
     let hint = if v.kiosk { "" } else { "F10 HELP" };
     cv.text(w - (hint.len() as i32 * 6 + 4) * s, 3 * s, hint, s, MID);
 
@@ -175,6 +186,8 @@ pub fn draw(cv: &mut Canvas, v: &View) {
     if last != EMPTY {
         let b = last as u8;
         let big = s * 3;
+        // the scope area keeps its old pixels (phosphor), so wipe the label band
+        cv.rect(0, scope_y0, w, 6 * s + big * 7 + 4 * s + line * 2, BG);
         let name = NAMES[(b >> 5) as usize];
         let c = CIRCUIT[(b >> 5) as usize];
         let nx = cv.text(8 * s, scope_y0 + 6 * s, name, big, c);
@@ -242,6 +255,22 @@ pub fn draw(cv: &mut Canvas, v: &View) {
         cv.rect(kx + 4 * s + 1, ky + line + 1, ((bw - 2) as f32 * k / 100.0) as i32, line - 2, if sel { HOT } else { MID });
     }
 
+    if let Some(msg) = &v.toast {
+        // keep the end of a long path, that's the part that matters
+        let fit = ((w - 16 * s) / (6 * s)).max(4) as usize;
+        let n = msg.chars().count();
+        let msg = &if n > fit {
+            format!("...{}", msg.chars().skip(n - (fit - 3)).collect::<String>())
+        } else {
+            msg.clone()
+        };
+        let tw = (msg.len() as i32 * 6 + 8) * s;
+        let ty = scope_y1 - line - 6 * s;
+        cv.rect(4 * s, ty, tw, line + 2 * s, 0x02_04_03);
+        cv.frame(4 * s, ty, tw, line + 2 * s, MID);
+        cv.text(8 * s, ty + 2 * s, msg, s, 0xff_d2_3a);
+    }
+
     if v.help {
         help(cv, s);
     }
@@ -269,6 +298,10 @@ const HELP: &[&str] = &[
     "SHAKE IT     MORE FEEDBACK",
     "RIGHT DRAG   STUTTER. X SAMPLE STARVE",
     "MIDDLE       SHORT IT     WHEEL  CLOCK",
+    "",
+    "EXPORT",
+    "F9           RECORD A TAKE (AGAIN TO SAVE)",
+    "F8           BOUNCE THE LOOP (1 MINUTE)",
     "",
     "F11 FULLSCREEN   CTRL+Q QUIT   F10 CLOSE",
 ];

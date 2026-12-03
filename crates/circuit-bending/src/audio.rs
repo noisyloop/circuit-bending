@@ -27,6 +27,10 @@ pub struct Shared {
     pub sample_rate: AtomicU32,
     pub midi_ports: AtomicU32,
     pub audio_ok: AtomicBool,
+    /// While true the audio thread copies every sample to the take recorder.
+    pub taking: AtomicBool,
+    /// Samples the recorder could not keep up with (should stay 0).
+    pub take_dropped: AtomicU32,
 }
 
 impl Shared {
@@ -40,6 +44,8 @@ impl Shared {
             sample_rate: AtomicU32::new(0),
             midi_ports: AtomicU32::new(0),
             audio_ok: AtomicBool::new(false),
+            taking: AtomicBool::new(false),
+            take_dropped: AtomicU32::new(0),
         }
     }
     pub fn knob(&self, i: usize) -> f32 {
@@ -47,12 +53,18 @@ impl Shared {
     }
 }
 
+/// Where the audio thread sends copies of what it plays.
+pub struct Taps {
+    pub scope: Producer<f32>,
+    pub take: Producer<f32>,
+}
+
 /// Everything that lives on the audio thread.
 pub struct Runner {
     engine: Box<Engine>,
     ui: Consumer<Command>,
     midi: Consumer<Command>,
-    scope: Producer<f32>,
+    taps: Taps,
     shared: Arc<Shared>,
     scratch: Vec<f32>,
 }
@@ -62,7 +74,7 @@ impl Runner {
         sr: u32,
         ui: Consumer<Command>,
         midi: Consumer<Command>,
-        scope: Producer<f32>,
+        taps: Taps,
         shared: Arc<Shared>,
     ) -> Self {
         let seed = std::time::SystemTime::now()
@@ -74,7 +86,7 @@ impl Runner {
             engine: Box::new(Engine::new(sr as f32, seed)),
             ui,
             midi,
-            scope,
+            taps,
             shared,
             scratch: vec![0.0; 1024],
         };
@@ -96,8 +108,19 @@ impl Runner {
         let n = frames.min(self.scratch.len());
         self.engine.process(&mut self.scratch[..n]);
         for &s in &self.scratch[..n] {
-            if self.scope.push(s).is_err() {
+            if self.taps.scope.push(s).is_err() {
                 break; // UI is behind; the scope can miss a few
+            }
+        }
+        if self.shared.taking.load(Relaxed) {
+            // the writer thread does the disk I/O; we only copy
+            let free = self.taps.take.slots();
+            let keep = n.min(free);
+            if let Ok(chunk) = self.taps.take.write_chunk_uninit(keep) {
+                chunk.fill_from_iter(self.scratch[..keep].iter().copied());
+            }
+            if keep < n {
+                self.shared.take_dropped.fetch_add((n - keep) as u32, Relaxed);
             }
         }
         n
@@ -169,7 +192,7 @@ pub enum Output {
 pub fn start(
     ui: Consumer<Command>,
     midi: Consumer<Command>,
-    scope: Producer<f32>,
+    taps: Taps,
     shared: Arc<Shared>,
 ) -> Output {
     let host = cpal::default_host();
@@ -184,14 +207,14 @@ pub fn start(
         Ok(v) => v,
         Err(e) => {
             eprintln!("audio: {e}; running silently");
-            return silent(Runner::new(48_000, ui, midi, scope, shared));
+            return silent(Runner::new(48_000, ui, midi, taps, shared));
         }
     };
 
     let channels = config.channels as usize;
     // The mutex is only ever touched by the audio callback (never contended);
     // it exists so the engine can be taken back if the device refuses to open.
-    let runner = Arc::new(Mutex::new(Runner::new(config.sample_rate.0, ui, midi, scope, shared.clone())));
+    let runner = Arc::new(Mutex::new(Runner::new(config.sample_rate.0, ui, midi, taps, shared.clone())));
     let err = |e: cpal::StreamError| eprintln!("audio: {e}");
     macro_rules! build {
         ($t:ty) => {{

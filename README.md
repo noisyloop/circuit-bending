@@ -30,6 +30,8 @@ limiter.
 | `↑` / `↓` | volume |
 | `Esc` | panic: silence everything |
 | `F1`–`F6` + wheel | turn that bend point |
+| `F9` | record a take; press again to save it |
+| `F8` | bounce the loop to a 1-minute WAV |
 | `F10` / `F11` / `Ctrl+Q` | help / fullscreen / quit |
 
 | Mouse | |
@@ -41,6 +43,19 @@ limiter.
 | wheel | clock |
 
 Keys are read by position, so the layout works on any keyboard.
+
+### Export
+
+- **F9 (take):** records exactly what you hear, knob moves and all, as a 16-bit
+  mono WAV. Press F9 again to save. It stops itself after an hour, and
+  quitting mid-take still saves a valid file.
+- **F8 (bounce):** renders the current loop offline in the background, about a
+  minute of whole passes, with the bend points drifting a little each pass. You
+  can keep playing while it renders.
+
+Files go to `<XDG music dir>/circuit-bending/` (usually `~/Music/circuit-bending/`),
+or to `$CIRCUIT_BENDING_DIR` if set. The audio thread never touches the disk:
+a separate writer thread does, so recording can't cause clicks.
 
 ### Bend points
 
@@ -87,6 +102,7 @@ Kiosk mode:
 
 - runs fullscreen and can't be closed by accident (`Ctrl+Alt+Shift+Q` quits)
 - caps the volume
+- turns off exporting, so strangers can't fill the disk
 - after 3 minutes untouched, plays itself until someone walks up, then hands control back with the bend points reset
 
 To boot straight into it with [cage](https://github.com/cage-kiosk/cage):
