@@ -36,12 +36,6 @@ jobs:
           name: circuit-bending-x86_64-linux
           path: dist/circuit-bending-x86_64-linux
 
-      - name: Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/circuit-bending-x86_64-linux
-
   arch:
     name: Arch Linux x86_64
     runs-on: ubuntu-latest
@@ -81,10 +75,53 @@ jobs:
             dist/*.tar.gz
             dist/*.pkg.tar.zst
 
-      - name: Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+  # Publishes a release when a merge lands on main with a version (from
+  # Cargo.toml) that hasn't been released yet, or when a v* tag is pushed.
+  # To release again, bump `version` in Cargo.toml and merge.
+  release:
+    name: Release
+    needs: [binary, arch]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether to release
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          else
+            tag="v$ver"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/tags/v* ]] && gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag is already released; bump the version in Cargo.toml to release again."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.ver.outputs.publish == 'true'
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        if: steps.ver.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: circuit-bending ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
+            dist/circuit-bending-x86_64-linux
             dist/*.tar.gz
             dist/*.pkg.tar.zst

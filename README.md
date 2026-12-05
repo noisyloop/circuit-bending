@@ -123,8 +123,10 @@ sudo pacman -U circuit-bending-*.pkg.tar.zst
 The **Standalone binary** job builds the single-file download on Ubuntu 22.04,
 so it works with older glibc versions.
 
-Tagging a version (`git tag v0.2.0 && git push --tags`) publishes all three on
-the Releases page, and that's where the download link above points.
+Merging into `main` releases automatically: if the `version` in `Cargo.toml`
+hasn't been released yet, all three files are published on the Releases page
+as `v<version>`, and that's where the download link above points. To cut a new
+release, bump the version and merge. Pushing a `v*` tag also releases.
 
 ## Leave it running for anyone
 
