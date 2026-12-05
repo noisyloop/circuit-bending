@@ -12,6 +12,24 @@ It is a simulation: everything is generated in software. It never touches real
 hardware, needs no root, and the output always runs through a DC blocker and a
 limiter.
 
+## Download
+
+**[circuit-bending-x86_64-linux](https://github.com/noisyloop/circuit-bending/releases/latest/download/circuit-bending-x86_64-linux)**
+is the whole program in one file. There's nothing to install. Download it, then:
+
+```sh
+chmod +x circuit-bending-x86_64-linux
+./circuit-bending-x86_64-linux
+```
+
+Or right-click it, tick *Allow executing as program* under Properties, and
+double-click it.
+
+It runs on 64-bit Linux (x86_64) with glibc 2.35 or newer: Ubuntu 22.04+,
+Debian 12+, Fedora 36+, Arch, CachyOS, Mint 21+ and the like. It uses ALSA and
+libxkbcommon-x11, which desktop systems already have. If a minimal system can't
+open a window, install `libxkbcommon-x11`.
+
 ## Play
 
 | Keyboard | |
@@ -102,8 +120,11 @@ Every push to `main` is built on an Arch Linux container by GitHub Actions
 sudo pacman -U circuit-bending-*.pkg.tar.zst
 ```
 
-Tagging a version (`git tag v0.2.0 && git push --tags`) also publishes both on
-the Releases page.
+The **Standalone binary** job builds the single-file download on Ubuntu 22.04,
+so it works with older glibc versions.
+
+Tagging a version (`git tag v0.2.0 && git push --tags`) publishes all three on
+the Releases page, and that's where the download link above points.
 
 ## Leave it running for anyone
 

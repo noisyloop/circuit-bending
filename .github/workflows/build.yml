@@ -11,6 +11,37 @@ permissions:
   contents: write
 
 jobs:
+  binary:
+    # Ubuntu 22.04 has an older glibc (2.35), so this one file runs on most distros.
+    name: Standalone binary x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: |
+          cargo build --release --locked -p circuit-bending
+          mkdir -p dist
+          cp target/release/circuit-bending dist/circuit-bending-x86_64-linux
+          strip dist/circuit-bending-x86_64-linux
+          chmod +x dist/circuit-bending-x86_64-linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: circuit-bending-x86_64-linux
+          path: dist/circuit-bending-x86_64-linux
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/circuit-bending-x86_64-linux
+
   arch:
     name: Arch Linux x86_64
     runs-on: ubuntu-latest
