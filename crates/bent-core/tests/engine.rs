@@ -1,4 +1,4 @@
-use bent_core::{Command, Engine, Voice, Rng};
+use bent_core::{circuit_of, Command, Contact, Engine, Rng, Voice, CONTACTS};
 
 fn finite_and_bounded(buf: &[f32]) {
     for &s in buf {
@@ -8,10 +8,10 @@ fn finite_and_bounded(buf: &[f32]) {
 }
 
 #[test]
-fn every_byte_is_a_sound() {
+fn every_contact_is_a_sound() {
     let mut r = Rng::new(1);
     let mut v = Box::new(Voice::new());
-    for byte in 0..=255u8 {
+    for byte in 0..CONTACTS as Contact {
         v.trigger(byte, 4800, 48_000.0, 1.0, byte % 3 == 0, &mut r);
         let mut energy = 0.0;
         while v.is_active() {
@@ -94,4 +94,55 @@ fn midi_clock_drives_steps() {
     let mut quiet = vec![0.0; 48_000];
     e.process(&mut quiet);
     assert!(!e.ext_clock(), "clock times out when the drum machine stops");
+}
+
+#[test]
+fn back_of_the_board_survives_extreme_pitch() {
+    let mut r = Rng::new(11);
+    let mut v = Box::new(Voice::new());
+    for byte in 256..CONTACTS as Contact {
+        for pm in [0.25f32, 8.0] {
+            v.trigger(byte, 2400, 22_050.0, 1.0, false, &mut r);
+            while v.is_active() {
+                let s = v.next(pm, &mut r);
+                assert!(s.is_finite() && s.abs() <= 2.5, "contact {byte} at {pm}x: {s}");
+            }
+        }
+    }
+}
+
+#[test]
+fn roll_writes_a_groove_and_plays_it() {
+    for seed in 1..200u32 {
+        let mut e = Box::new(Engine::new(48_000.0, seed));
+        e.command(Command::Roll(seed.wrapping_mul(2_654_435_761)));
+        assert!(e.playing(), "a roll starts the loop");
+        let pat = e.pattern();
+        assert!([8, 12, 16, 24, 32].contains(&pat.len()), "length {}", pat.len());
+        assert!(pat[0].is_some(), "the downbeat lands");
+        let hits: Vec<Contact> = pat.iter().flatten().copied().collect();
+        assert!(hits.len() * 2 >= pat.len(), "mostly notes, not rests: {pat:?}");
+        let mut circuits: Vec<usize> = hits.iter().map(|&c| circuit_of(c)).collect();
+        circuits.sort();
+        circuits.dedup();
+        assert!(circuits.len() <= 3, "a groove sticks to a few circuits: {circuits:?}");
+        for k in e.knobs() {
+            assert!((0.0..=75.0).contains(&k), "bend point {k}");
+        }
+    }
+    let mut e = Box::new(Engine::new(48_000.0, 4));
+    e.command(Command::Roll(99));
+    let mut buf = vec![0.0; 48_000];
+    e.process(&mut buf);
+    finite_and_bounded(&buf);
+    assert!(buf.iter().any(|&s| s.abs() > 0.01), "a roll is heard");
+}
+
+#[test]
+fn short_it_reaches_the_back_of_the_board() {
+    let mut e = Box::new(Engine::new(48_000.0, 2));
+    e.command(Command::LoopLength(64));
+    e.command(Command::ShortIt(12345));
+    assert!(e.pattern().iter().flatten().any(|&c| circuit_of(c) >= 8));
+    assert!(e.pattern().iter().flatten().all(|&c| (c as usize) < CONTACTS));
 }

@@ -242,7 +242,7 @@ pub fn bounce(shared: &Shared, status: Arc<Status>, seed: u32) {
     let mut pattern = [None; MAX_STEPS];
     for (i, p) in pattern.iter_mut().enumerate().take(len) {
         let v = shared.pattern[i].load(Relaxed);
-        *p = if v == EMPTY { None } else { Some(v as u8) };
+        *p = if v == EMPTY { None } else { Some(v) };
     }
     let knobs: [f32; 6] = std::array::from_fn(|i| shared.knob(i));
 

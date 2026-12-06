@@ -2,9 +2,12 @@
 
 A live circuit-bent noise instrument for Linux, written in Rust.
 
-The back is off the toy. Eight broken circuits sit on the board: **BYTEBEAT**,
-**CHIRP**, **SAMPLE+HOLD**, **RING**, **STUCK BUFFER**, **FM SCREAM**,
-**DEAD BATTERY** and **SHORT CIRCUIT**. Each has 32 places you can touch it.
+The back is off the toy. Sixteen broken circuits sit on the board, eight on
+each side. On the front: **BYTEBEAT**, **CHIRP**, **SAMPLE+HOLD**, **RING**,
+**STUCK BUFFER**, **FM SCREAM**, **DEAD BATTERY** and **SHORT CIRCUIT**. Flip it
+over for **VOWEL BUZZ**, **BROKEN STRING**, **CHAOS**, **LFSR NOISE**,
+**TOY ORGAN**, **SIREN**, **BENT KICK** and **METAL**. Each circuit has 32
+places you can touch it.
 Your keyboard is the board and your mouse is your hand. A MIDI controller is
 welcome but never needed.
 
@@ -35,12 +38,14 @@ open a window, install `libxkbcommon-x11`.
 | Keyboard | |
 |---|---|
 | `1`–`8` | pick a circuit |
+| `9` | flip the board over: 8 more circuits on the back |
 | `Q`…`P`, `A`…`;`, `Z`…`/`, `-`, `=` | touch one of its 32 points (hold) |
 | two or more held | bridge them: the circuits ring-modulate each other |
 | `Shift` (hold) | latch: contacts stay touched after you let go |
 | `Tab` (hold) | every step stutters |
 | `Enter` | play / stop the loop |
-| `Space` | SHORT IT: fill the loop with random bytes |
+| `Space` | SHORT IT: fill the loop with random contacts |
+| `\` | **stuck? roll the dice:** a fresh groove that starts playing |
 | `` ` `` | record: held contacts are written into the loop |
 | `Backspace` | burn out the current step |
 | `PgUp` / `PgDn` | loop longer / shorter (1–64 steps) |
@@ -61,6 +66,28 @@ open a window, install `libxkbcommon-x11`.
 | wheel | clock |
 
 Keys are read by position, so the layout works on any keyboard.
+
+### Stuck? Roll the dice
+
+`\` writes a new loop and plays it right away. Unlike SHORT IT, which is pure
+noise, a roll sounds like a groove: a short motif on two or three circuits and
+a handful of touch points, repeated with a few rests and small mutations, and
+the bend points are set somewhere playable to match. Keep pressing until
+something grabs you, then play over it, record into it (`` ` ``), or burn out
+the steps you don't like (`Backspace`).
+
+### The back of the board
+
+| | |
+|---|---|
+| VOWEL BUZZ | a buzzing saw through two vowel formants that glide over the step |
+| BROKEN STRING | a plucked string with a loose bridge; some points drop it an octave |
+| CHAOS | the logistic map, sample-held at the pitch: from a wobble to pure chaos |
+| LFSR NOISE | an old console's noise channel; odd points use the short, tonal loop |
+| TOY ORGAN | three wobbly squares in a chord: major, minor, sus or diminished |
+| SIREN | a triangle swept up and down by a fast LFO |
+| BENT KICK | a sine dropping fast in pitch, overdriven: drums for your loops |
+| METAL | six squares at clashing ratios, like a cymbal or a struck pipe |
 
 ### Export
 
@@ -83,7 +110,8 @@ CLOCK (step length), PITCH WIRE, BIT ROT, SAMPLE STARVE, FEEDBACK LOOP, STUTTER.
 
 Controllers are picked up automatically, including ones plugged in while it runs.
 
-- **Notes:** note *n* touches byte *n*×2 (16 notes per circuit). Velocity sets drive.
+- **Notes:** note *n* touches point *n*×2 (16 notes per circuit). Channel 1 plays the
+  front of the board, channel 2 the back. Velocity sets drive.
 - **Pitch bend:** the pitch wire, ±1 octave.
 - **CC 20–25:** the six bend points. **CC 1:** feedback.
 - **Learn:** hold `F1`–`F6` and move any knob on the controller.
@@ -139,7 +167,7 @@ Kiosk mode:
 - runs fullscreen and can't be closed by accident (`Ctrl+Alt+Shift+Q` quits)
 - caps the volume
 - turns off exporting, so strangers can't fill the disk
-- after 3 minutes untouched, plays itself until someone walks up, then hands control back with the bend points reset
+- after 3 minutes untouched, rolls the dice and plays itself until someone walks up, then hands control back with the bend points reset
 
 To boot straight into it with [cage](https://github.com/cage-kiosk/cage):
 
@@ -151,7 +179,7 @@ sudo systemctl enable --now circuit-bending-kiosk@<user>.service
 ## Layout
 
 ```
-crates/bent-core        no_std sound engine: circuits, bend chain, sequencer.
+crates/bent-core        no_std sound engine: 16 circuits, bend chain, sequencer, dice.
                         No allocation, no OS, so it can move to a microcontroller later.
 crates/circuit-bending  the Linux app: audio (cpal), MIDI (midir), window (winit + softbuffer)
 pkg/                    PKGBUILD, .desktop entry, kiosk service

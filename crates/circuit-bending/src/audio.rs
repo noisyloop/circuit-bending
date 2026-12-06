@@ -13,13 +13,13 @@ pub const FLAG_RECORDING: u32 = 2;
 pub const FLAG_LATCH: u32 = 4;
 pub const FLAG_EXT_CLOCK: u32 = 8;
 pub const FLAG_BRIDGED: u32 = 16;
-pub const EMPTY: u16 = 0x100;
+pub const EMPTY: u16 = u16::MAX;
 
 /// What the UI can see of the engine.
 pub struct Shared {
     /// step | len << 8 | flags << 16
     pub state: AtomicU32,
-    /// last touched byte, or EMPTY
+    /// last touched contact, or EMPTY
     pub last: AtomicU16,
     pub pattern: [AtomicU16; MAX_STEPS],
     pub knobs: [AtomicU32; 6],

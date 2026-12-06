@@ -1,7 +1,8 @@
 //! Optional MIDI: any controller that shows up is used, nothing is required.
 //! Ports are rescanned every two seconds, so you can plug things in while it runs.
 //!
-//! Notes: note number n touches byte n * 2 (16 notes per circuit), velocity = drive.
+//! Notes: note number n touches contact n * 2 (16 notes per circuit), velocity = drive.
+//! Channel 1 plays the front of the board, channel 2 the back.
 //! Pitch bend: the pitch wire, +-1 octave.
 //! CC 20..25 (and CC 1 = feedback) move the six bend points by default.
 //! Hold F1..F6 and move any knob on the controller to learn it.
@@ -49,9 +50,12 @@ pub fn parse(msg: &[u8], learn: &Learn, mut send: impl FnMut(Command)) {
         return;
     }
     let (a, b) = (msg[1] & 0x7F, msg[2] & 0x7F);
+    // channel 2 reaches round the back of the board
+    let side = if status & 0x0F == 1 { 256 } else { 0 };
+    let contact = side | (a as u16) << 1;
     match status & 0xF0 {
-        0x90 if b > 0 => send(Command::Touch(a << 1, b as f32 / 127.0)),
-        0x80 | 0x90 => send(Command::Release(a << 1)),
+        0x90 if b > 0 => send(Command::Touch(contact, b as f32 / 127.0)),
+        0x80 | 0x90 => send(Command::Release(contact)),
         0xB0 => {
             let t = learn.target.load(Relaxed);
             if (0..6).contains(&t) {
@@ -153,6 +157,9 @@ mod tests {
         assert_eq!(run(&[0x90, 60, 127], &l), vec![Command::Touch(120, 1.0)]);
         assert_eq!(run(&[0x90, 60, 0], &l), vec![Command::Release(120)]);
         assert_eq!(run(&[0x83, 60, 10], &l), vec![Command::Release(120)]);
+        // channel 2 is the back of the board
+        assert_eq!(run(&[0x91, 60, 127], &l), vec![Command::Touch(256 + 120, 1.0)]);
+        assert_eq!(run(&[0x81, 127, 0], &l), vec![Command::Release(256 + 254)]);
         assert_eq!(run(&[0xB0, 22, 127], &l), vec![Command::Knob(2, 100.0)]);
         assert!(run(&[0xB0, 50, 64], &l).is_empty());
         assert_eq!(run(&[0xE0, 0, 64], &l), vec![Command::PitchBend(0.0)]);

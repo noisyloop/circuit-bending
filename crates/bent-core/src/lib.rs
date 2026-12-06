@@ -1,7 +1,8 @@
 //! bent-core: a circuit-bent noise engine.
 //!
-//! One byte per step: the top 3 bits pick one of eight broken circuits, the low
-//! 5 bits pick where on that circuit it is touched. Everything runs sample by
+//! One contact per step: the top 4 bits pick one of sixteen broken circuits
+//! (eight on the front of the board, eight on the back), the low 5 bits pick
+//! where on that circuit it is touched. Everything runs sample by
 //! sample with fixed-size buffers and no allocation, so the same code can later
 //! run on a microcontroller.
 
@@ -9,7 +10,17 @@
 
 use libm::{expf, floorf, powf, roundf, sinf, tanhf};
 
-pub const NAMES: [&str; 8] = [
+/// A place on the board: circuit << 5 | point.
+pub type Contact = u16;
+/// Circuits on the board: 0..8 on the front, 8..16 on the back.
+pub const CIRCUITS: usize = 16;
+/// Touch points per circuit.
+pub const POINTS: usize = 32;
+/// Every contact on the board.
+pub const CONTACTS: usize = CIRCUITS * POINTS;
+
+pub const NAMES: [&str; CIRCUITS] = [
+    // front
     "BYTEBEAT",
     "CHIRP",
     "SAMPLE+HOLD",
@@ -18,7 +29,22 @@ pub const NAMES: [&str; 8] = [
     "FM SCREAM",
     "DEAD BATTERY",
     "SHORT CIRCUIT",
+    // back
+    "VOWEL BUZZ",
+    "BROKEN STRING",
+    "CHAOS",
+    "LFSR NOISE",
+    "TOY ORGAN",
+    "SIREN",
+    "BENT KICK",
+    "METAL",
 ];
+
+/// Which circuit a contact is on.
+#[inline]
+pub fn circuit_of(c: Contact) -> usize {
+    (c as usize >> 5) % CIRCUITS
+}
 
 pub const KNOB_NAMES: [&str; 6] = [
     "CLOCK",
@@ -40,6 +66,12 @@ const VBUF: usize = 4096; // stuck buffer + comb line (13.75 Hz at 48 kHz fits)
 const STUT: usize = 8192; // stutter slice
 const DLINE: usize = 32768; // feedback delay line
 const TAU: f32 = 6.283_185_5;
+use core::f32::consts::PI;
+
+/// Vowel formants (F1, F2) in Hz: a, e, i, o, u.
+const VOWELS: [(f32, f32); 5] = [(800.0, 1200.0), (400.0, 2000.0), (280.0, 2300.0), (450.0, 800.0), (325.0, 700.0)];
+/// Inharmonic square ratios, like an analog cymbal.
+const METAL: [f32; 6] = [1.0, 1.4471, 1.6170, 1.9265, 2.5028, 2.6637];
 
 /* ---------------------------------------------------------------- PRNG */
 
@@ -114,6 +146,22 @@ fn wrap(x: f32) -> f32 {
     x - floorf(x)
 }
 
+/// Triangle, -1..1.
+#[inline]
+fn tri(x: f32) -> f32 {
+    4.0 * (wrap(x) - 0.5).abs() - 1.0
+}
+
+/// One Chamberlin state-variable band-pass step. `z` is (low, band).
+#[inline]
+fn svf_band(z: &mut [f32], x: f32, fc: f32, sr: f32, q: f32) -> f32 {
+    let c = (2.0 * sinf(PI * fc / sr)).min(1.0);
+    z[0] += c * z[1];
+    let high = x - z[0] - q * z[1];
+    z[1] += c * high;
+    z[1]
+}
+
 /// One broken circuit being touched. Lives for one step.
 pub struct Voice {
     active: bool,
@@ -133,6 +181,9 @@ pub struct Voice {
     reroll: u32,
     ratio: f32,
     dens: f32,
+    phs: [f32; 6],
+    z: [f32; 4],
+    lfsr: u32,
     buf: [f32; VBUF],
     stut_slice: u32,
     stut: [f32; STUT],
@@ -158,6 +209,9 @@ impl Voice {
             reroll: 1,
             ratio: 1.0,
             dens: 0.0,
+            phs: [0.0; 6],
+            z: [0.0; 4],
+            lfsr: 1,
             buf: [0.0; VBUF],
             stut_slice: 0,
             stut: [0.0; STUT],
@@ -168,11 +222,11 @@ impl Voice {
         self.active
     }
 
-    /// Touch circuit `byte >> 5` at point `byte & 31` for `len` samples.
-    pub fn trigger(&mut self, byte: u8, len: u32, sr: f32, gain: f32, stutter: bool, r: &mut Rng) {
+    /// Touch circuit `contact >> 5` at point `contact & 31` for `len` samples.
+    pub fn trigger(&mut self, contact: Contact, len: u32, sr: f32, gain: f32, stutter: bool, r: &mut Rng) {
         self.active = true;
-        self.kind = byte >> 5;
-        self.point = byte & 31;
+        self.kind = circuit_of(contact) as u8;
+        self.point = (contact & 31) as u8;
         self.sr = sr;
         self.i = 0;
         self.len = len.max(64);
@@ -184,6 +238,9 @@ impl Voice {
         self.val = 0.0;
         self.cnt = 0;
         self.mute = 0;
+        self.phs = [0.0; 6];
+        self.z = [0.0; 4];
+        let pi = self.point as usize;
         match self.kind {
             3 => self.ratio = 1.0 + wrap(p * 0.618) * 2.7,
             4 => {
@@ -196,6 +253,41 @@ impl Voice {
                 self.dens = 0.0004 + p * 0.0003;
                 self.buf[..self.bl].fill(0.0);
             }
+            8 => {
+                // glide from one vowel to another over the step
+                let (a, b) = (VOWELS[pi % 5], VOWELS[(pi / 5 + pi * 2 + 1) % 5]);
+                self.phs[..4].copy_from_slice(&[a.0, a.1, b.0, b.1]);
+            }
+            9 => {
+                // a plucked string whose bridge is loose: odd points flip it
+                self.bl = (roundf(sr / self.f) as usize).clamp(2, VBUF);
+                for v in self.buf[..self.bl].iter_mut() {
+                    *v = r.bi();
+                }
+                self.dens = 0.999 - (pi & 7) as f32 * 0.0015;
+                self.ratio = if pi & 8 != 0 { -1.0 } else { 1.0 };
+            }
+            10 => {
+                self.val = 0.1 + r.next_f32() * 0.8;
+                self.ratio = 3.6 + p / 31.0 * 0.39;
+            }
+            11 => self.lfsr = (r.next_u32() & 0x7fff) | 1,
+            12 => {
+                const CHORDS: [[f32; 3]; 4] = [[0.0, 4.0, 7.0], [0.0, 3.0, 7.0], [0.0, 5.0, 7.0], [0.0, 3.0, 6.0]];
+                for (z, semi) in self.z.iter_mut().zip(CHORDS[pi % 4]) {
+                    *z = powf(2.0, semi / 12.0);
+                }
+            }
+            13 => {
+                self.ratio = 0.7 + (pi & 7) as f32 * 0.9; // sweeps per second
+                self.dens = 0.5 + (pi >> 3) as f32 * 0.5; // octaves
+            }
+            14 => {
+                self.z[2] = 38.0 + p * 2.5; // base pitch
+                self.ratio = 1.0 + (pi >> 3) as f32 * 1.5; // drive
+                self.dens = 5.0 + (pi & 7) as f32 * 2.5; // decay
+            }
+            15 => self.dens = 3.0 + (pi & 7) as f32 * 2.0,
             _ => {}
         }
         self.stut_slice = if stutter {
@@ -307,7 +399,7 @@ impl Voice {
                     sq(self.ph) * (0.6 + 0.4 * sq(self.ph * 0.013))
                 }
             }
-            _ => {
+            7 => {
                 // short circuit: random sparks into a ringing comb
                 let spark = if i == 0 {
                     if r.next_f32() < 0.5 { 1.8 } else { -1.8 } // always one spark on contact
@@ -320,6 +412,89 @@ impl Voice {
                 let y = spark + self.buf[k] * 0.97;
                 self.buf[k] = y;
                 tanhf(y)
+            }
+            8 => {
+                // a buzzing saw through two resonant vowel formants
+                self.ph = wrap(self.ph + f * 0.5 / sr);
+                let src = self.ph * 2.0 - 1.0;
+                let f1 = self.phs[0] + (self.phs[2] - self.phs[0]) * t01;
+                let f2 = self.phs[1] + (self.phs[3] - self.phs[1]) * t01;
+                let (z1, z2) = self.z.split_at_mut(2);
+                let a = svf_band(z1, src, f1, sr, 0.2);
+                let b = svf_band(z2, src, f2, sr, 0.2);
+                tanhf((a + b * 0.7) * 0.6)
+            }
+            9 => {
+                // Karplus-Strong string with a bad bridge
+                let k = i as usize % self.bl;
+                let n = (k + 1) % self.bl;
+                let y = (self.buf[k] + self.buf[n]) * 0.5 * self.dens * self.ratio;
+                self.buf[k] = y;
+                tanhf(y * 2.0)
+            }
+            10 => {
+                // the logistic map, sample-held at the pitch
+                if self.cnt == 0 {
+                    self.val = self.ratio * self.val * (1.0 - self.val);
+                    if !(self.val > 0.0 && self.val < 1.0) {
+                        self.val = 0.37;
+                    }
+                    self.cnt = (roundf(sr / (f * 2.0)) as u32).max(1);
+                }
+                self.cnt -= 1;
+                (self.val * 2.0 - 1.0) * 0.9
+            }
+            11 => {
+                // an old console's noise channel: odd points use the short loop
+                if self.cnt == 0 {
+                    let tap = if p & 1 == 1 { 6 } else { 1 };
+                    let bit = (self.lfsr ^ (self.lfsr >> tap)) & 1;
+                    self.lfsr = (self.lfsr >> 1) | (bit << 14);
+                    self.cnt = (roundf(sr / (f * 4.0)) as u32).max(1);
+                }
+                self.cnt -= 1;
+                let v = if self.lfsr & 1 == 1 { 0.8 } else { -0.8 };
+                v * (1.0 - 0.6 * t01)
+            }
+            12 => {
+                // three wobbly squares in a chord
+                self.ph2 = wrap(self.ph2 + 5.5 / sr);
+                let vib = 1.0 + 0.012 * sinf(TAU * self.ph2);
+                let mut s = 0.0;
+                for k in 0..3 {
+                    self.phs[k] = wrap(self.phs[k] + f * 0.5 * self.z[k] * vib / sr);
+                    s += sq(self.phs[k]);
+                }
+                s * 0.3
+            }
+            13 => {
+                // a triangle swept up and down by a fast LFO
+                self.ph2 = wrap(self.ph2 + self.ratio / sr);
+                let ff = f * expf(self.dens * tri(self.ph2) * core::f32::consts::LN_2);
+                self.ph = wrap(self.ph + ff / sr);
+                tanhf(2.5 * tri(self.ph)) * 0.9
+            }
+            14 => {
+                // a sine dropping fast in pitch, overdriven
+                let ts = i as f32 / sr;
+                let fr = self.z[2] * pm * (1.0 + 5.0 * expf(-ts * 35.0));
+                self.ph = wrap(self.ph + fr / sr);
+                let amp = expf(-ts * self.dens);
+                tanhf(sinf(TAU * self.ph) * self.ratio * amp * 1.5)
+            }
+            _ => {
+                // six squares at clashing ratios, high-passed, ringing out
+                let ts = i as f32 / sr;
+                let mut s = 0.0;
+                for (ph, ratio) in self.phs.iter_mut().zip(METAL) {
+                    *ph = wrap(*ph + f * 1.5 * ratio / sr);
+                    s += sq(*ph);
+                }
+                s /= 6.0;
+                let y = 0.9 * (self.z[1] + s - self.z[0]);
+                self.z[0] = s;
+                self.z[1] = y;
+                tanhf(y * 3.0) * expf(-ts * self.dens)
             }
         }
     }
@@ -337,9 +512,9 @@ impl Default for Voice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     /// A contact is touched (key down / note on). Velocity 0..1.
-    Touch(u8, f32),
+    Touch(Contact, f32),
     /// A contact is let go.
-    Release(u8),
+    Release(Contact),
     /// Set a bend point (0..5) to 0..100.
     Knob(u8, f32),
     /// Reset all bend points to their defaults.
@@ -350,8 +525,11 @@ pub enum Command {
     FeedbackBoost(f32),
     /// -1..1, +-1 octave.
     PitchBend(f32),
-    /// Fill the loop with random bytes. The value is a seed.
+    /// Fill the loop with random contacts. The value is a seed.
     ShortIt(u32),
+    /// Roll the dice: write a fresh groove (a repeating motif on two or three
+    /// circuits), set the bend points to match, and play it. The value is a seed.
+    Roll(u32),
     /// Start / stop the loop.
     SetPlaying(bool),
     TogglePlaying,
@@ -377,7 +555,7 @@ pub enum Command {
 
 #[derive(Clone, Copy)]
 struct Held {
-    byte: u8,
+    byte: Contact,
     vel: f32,
     down: bool,
 }
@@ -392,7 +570,7 @@ pub struct Engine {
     fb_boost: f32,
     volume: f32,
 
-    pattern: [Option<u8>; MAX_STEPS],
+    pattern: [Option<Contact>; MAX_STEPS],
     len: usize,
     step: usize,
     shown_step: usize,
@@ -404,7 +582,7 @@ pub struct Engine {
     held: [Held; MAX_HELD],
     nheld: usize,
     arp: usize,
-    last_byte: Option<u8>,
+    last_byte: Option<Contact>,
     bridged: bool,
 
     a: Voice,
@@ -480,7 +658,7 @@ impl Engine {
     }
 
     /* ---- read-only views for a UI ---- */
-    pub fn pattern(&self) -> &[Option<u8>] {
+    pub fn pattern(&self) -> &[Option<Contact>] {
         &self.pattern[..self.len]
     }
     pub fn step(&self) -> usize {
@@ -504,7 +682,7 @@ impl Engine {
     pub fn knobs(&self) -> [f32; 6] {
         self.target
     }
-    pub fn last_byte(&self) -> Option<u8> {
+    pub fn last_byte(&self) -> Option<Contact> {
         self.last_byte
     }
     pub fn bridged(&self) -> bool {
@@ -519,7 +697,7 @@ impl Engine {
 
     /// Replace the loop and bend points outright (no glide), e.g. to bounce a
     /// copy of what is playing somewhere else.
-    pub fn load(&mut self, pattern: &[Option<u8>], knobs: [f32; 6]) {
+    pub fn load(&mut self, pattern: &[Option<Contact>], knobs: [f32; 6]) {
         let n = pattern.len().clamp(1, MAX_STEPS);
         self.pattern[..n].copy_from_slice(&pattern[..n]);
         self.len = n;
@@ -539,8 +717,66 @@ impl Engine {
     fn short_it(&mut self, seed: u32) {
         let mut r = Rng::new(seed);
         for s in self.pattern.iter_mut() {
-            *s = if r.next_f32() < 0.1 { None } else { Some(r.next_u32() as u8) };
+            *s = if r.next_f32() < 0.1 { None } else { Some((r.next_u32() % CONTACTS as u32) as Contact) };
         }
+    }
+
+    /// A random groove that still sounds like a groove: a short motif on two
+    /// or three circuits and a handful of points, repeated, with rests and a
+    /// few mutations so it doesn't loop too neatly.
+    fn roll(&mut self, seed: u32) {
+        let mut r = Rng::new(seed);
+        let mut pick = |n: usize| r.next_u32() as usize % n;
+
+        const LENS: [usize; 7] = [8, 12, 16, 16, 16, 24, 32];
+        let len = LENS[pick(LENS.len())];
+        let mut circuits = [0usize; 3];
+        for c in circuits.iter_mut() {
+            *c = pick(CIRCUITS);
+        }
+        let ncirc = 2 + pick(2);
+        let mut points = [0usize; 4];
+        for p in points.iter_mut() {
+            *p = pick(POINTS);
+        }
+        let contact = |c: usize, p: usize| (circuits[c] << 5 | points[p]) as Contact;
+
+        const MOTIFS: [usize; 5] = [2, 3, 4, 4, 8];
+        let m = MOTIFS[pick(MOTIFS.len())];
+        let mut motif = [None; 8];
+        // a rest or two for air, but never so many that it falls apart
+        let mut rests = if m >= 3 { (m / 4).max(1) } else { 0 };
+        for (j, slot) in motif.iter_mut().enumerate().take(m) {
+            *slot = if j == 0 {
+                Some(contact(0, 0)) // the downbeat always lands
+            } else if rests > 0 && pick(3) == 0 {
+                rests -= 1;
+                None
+            } else {
+                // the first circuit leads, the others answer
+                let c = if pick(10) < 6 { 0 } else { 1 + pick(ncirc - 1) };
+                Some(contact(c, pick(points.len())))
+            };
+        }
+        for (i, s) in self.pattern.iter_mut().enumerate() {
+            *s = if i % m != 0 && pick(8) == 0 {
+                if pick(2) == 0 { None } else { Some(contact(pick(ncirc), pick(points.len()))) }
+            } else {
+                motif[i % m]
+            };
+        }
+
+        // bend points somewhere playable, not at the extremes
+        const RANGES: [(u32, u32); 6] = [(25, 75), (35, 65), (0, 60), (0, 45), (0, 55), (0, 35)];
+        for (t, (lo, hi)) in self.target.iter_mut().zip(RANGES) {
+            *t = (lo + pick((hi - lo + 1) as usize) as u32) as f32;
+        }
+        self.pitch_bend = 0.0;
+
+        self.len = len;
+        self.step = 0;
+        self.countdown = 0;
+        self.playing = true;
     }
 
     pub fn command(&mut self, c: Command) {
@@ -585,6 +821,7 @@ impl Engine {
             Command::FeedbackBoost(a) => self.fb_boost = (self.fb_boost + a).clamp(0.0, 0.6),
             Command::PitchBend(b) => self.pitch_bend = b.clamp(-1.0, 1.0),
             Command::ShortIt(seed) => self.short_it(seed),
+            Command::Roll(seed) => self.roll(seed),
             Command::SetPlaying(p) => self.set_playing(p),
             Command::TogglePlaying => self.set_playing(!self.playing),
             Command::SetRecording(r) => self.recording = r,
@@ -667,7 +904,7 @@ impl Engine {
         let len = self.cur_step_len();
         let stutter = self.stutter_hold || self.rng.next_f32() < self.p.stut;
         let sr = self.sr;
-        let mut hit: Option<u8> = None;
+        let mut hit: Option<Contact> = None;
         self.bridged = false;
 
         if self.nheld > 0 {

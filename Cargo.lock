@@ -120,7 +120,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bent-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libm",
 ]
@@ -272,7 +272,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "circuit-bending"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bent-core",
  "cpal",

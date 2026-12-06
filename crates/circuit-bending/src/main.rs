@@ -8,7 +8,7 @@ mod font;
 mod midi;
 mod ui;
 
-use bent_core::Command;
+use bent_core::{Command, Contact};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -70,8 +70,9 @@ struct App {
     export: Arc<export::Status>,
     _audio: audio::Output,
 
+    /// 0..8 on the front of the board, 8..16 on the back.
     circuit: u8,
-    keys: HashMap<KeyCode, u8>,
+    keys: HashMap<KeyCode, Contact>,
     mods: ModifiersState,
     knob_sel: Option<u8>,
     recording: bool,
@@ -116,7 +117,7 @@ impl App {
     }
 
     fn release_everything(&mut self) {
-        let held: Vec<u8> = self.keys.drain().map(|(_, b)| b).collect();
+        let held: Vec<Contact> = self.keys.drain().map(|(_, b)| b).collect();
         for b in held {
             self.send(Command::Release(b));
         }
@@ -145,7 +146,7 @@ impl App {
 
         if let Some(p) = POINTS.iter().position(|k| *k == code) {
             if down {
-                let byte = self.circuit << 5 | p as u8;
+                let byte = (self.circuit as Contact) << 5 | p as Contact;
                 self.keys.insert(code, byte);
                 self.send(Command::Touch(byte, 0.9));
             } else if let Some(byte) = self.keys.remove(&code) {
@@ -155,7 +156,8 @@ impl App {
         }
         if let Some(c) = CIRCUIT_KEYS.iter().position(|k| *k == code) {
             if down {
-                self.circuit = c as u8;
+                // stay on whichever side of the board is up
+                self.circuit = (self.circuit & 8) | c as u8;
             }
             return;
         }
@@ -176,6 +178,12 @@ impl App {
             (Space, true) => {
                 let s = self.rand();
                 self.send(Command::ShortIt(s));
+            }
+            (Digit9 | Numpad9, true) => self.circuit ^= 8, // flip the board over
+            (Backslash | IntlBackslash, true) => {
+                // stuck? a fresh groove, already playing
+                let s = self.rand();
+                self.send(Command::Roll(s));
             }
             (Enter | NumpadEnter, true) => self.send(Command::TogglePlaying),
             (Backspace | Delete, true) => self.send(Command::BurnStep),
@@ -290,8 +298,7 @@ impl App {
             self.attract_next = now;
             let s = self.rand();
             self.send(Command::Panic);
-            self.send(Command::ShortIt(s));
-            self.send(Command::SetPlaying(true));
+            self.send(Command::Roll(s));
         }
         if self.attract && now >= self.attract_next {
             self.attract_next = now + Duration::from_secs(6);
@@ -299,9 +306,16 @@ impl App {
                 let v = (self.rand() % 70 + 10) as f32;
                 self.send(Command::Knob(k, v));
             }
-            if self.rand() % 4 == 0 {
-                let s = self.rand();
-                self.send(Command::ShortIt(s));
+            match self.rand() % 8 {
+                0 => {
+                    let s = self.rand();
+                    self.send(Command::ShortIt(s));
+                }
+                1 | 2 => {
+                    let s = self.rand();
+                    self.send(Command::Roll(s));
+                }
+                _ => {}
             }
         }
     }
@@ -443,6 +457,8 @@ fn main() {
                      --kiosk       fullscreen, can't be closed by accident (Ctrl+Alt+Shift+Q quits),\n\
                      \x20             volume capped, no exporting, plays itself when nobody has touched it\n\
                      \x20             for 3 minutes\n\n\
+                     Stuck? Press \\ to roll the dice for a fresh groove. 9 flips the board\n\
+                     over to eight more circuits.\n\n\
                      F9 records a take, F8 bounces the loop. Files go to ~/Music/circuit-bending\n\
                      (or $CIRCUIT_BENDING_DIR).\n\n\
                      Press F10 in the app for the controls. MIDI controllers are picked up automatically."
