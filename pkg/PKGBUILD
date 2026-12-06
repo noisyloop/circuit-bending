@@ -1,12 +1,12 @@
 # Maintainer: noisyloop
 # Builds the current checkout. From the repo root:  cd pkg && makepkg -si
 pkgname=circuit-bending
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
-pkgdesc="A live circuit-bent noise instrument: keyboard, mouse and (optional) MIDI"
+pkgdesc="A live circuit-bent noise instrument: keyboard, mouse, MIDI controllers and gamepads"
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('alsa-lib' 'gcc-libs' 'glibc' 'libxkbcommon' 'libxkbcommon-x11'
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'libxkbcommon' 'libxkbcommon-x11' 'systemd-libs'
          'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland')
 makedepends=('cargo')
 optdepends=('pipewire-alsa: play through PipeWire (default on CachyOS)'

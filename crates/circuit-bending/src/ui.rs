@@ -173,6 +173,8 @@ pub fn draw(cv: &mut Canvas, v: &View) {
     tag(cv, v.circuit >= 8, "BACK OF THE BOARD", 0xe0_4a_ff);
     let ports = v.shared.midi_ports.load(Relaxed);
     tag(cv, ports > 0, &format!("MIDI {ports}"), 0x4a_c8_ff);
+    let pads = v.shared.pads.load(Relaxed);
+    tag(cv, pads > 0, &format!("GAMEPAD {pads}"), 0x4a_c8_ff);
     tag(cv, !v.shared.audio_ok.load(Relaxed), "NO AUDIO DEVICE", HOT);
     tag(cv, v.attract, "TOUCH ANYTHING", 0xff_d2_3a);
     if let Some(t) = v.take_secs {

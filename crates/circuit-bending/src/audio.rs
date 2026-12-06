@@ -5,7 +5,7 @@ use bent_core::{Command, Engine, MAX_STEPS};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
 use rtrb::{Consumer, Producer};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub const FLAG_PLAYING: u32 = 1;
@@ -26,6 +26,13 @@ pub struct Shared {
     pub volume: AtomicU32,
     pub sample_rate: AtomicU32,
     pub midi_ports: AtomicU32,
+    /// Gamepads plugged in.
+    pub pads: AtomicU32,
+    /// Bumped whenever a MIDI controller or gamepad is played (wakes the kiosk).
+    pub activity: AtomicU32,
+    /// The circuit the letter keys, DJ pads and gamepad touch: 0..8 front,
+    /// 8..16 back. Anyone may change it.
+    pub circuit: AtomicU8,
     pub audio_ok: AtomicBool,
     /// While true the audio thread copies every sample to the take recorder.
     pub taking: AtomicBool,
@@ -43,6 +50,9 @@ impl Shared {
             volume: AtomicU32::new(0),
             sample_rate: AtomicU32::new(0),
             midi_ports: AtomicU32::new(0),
+            pads: AtomicU32::new(0),
+            activity: AtomicU32::new(0),
+            circuit: AtomicU8::new(0),
             audio_ok: AtomicBool::new(false),
             taking: AtomicBool::new(false),
             take_dropped: AtomicU32::new(0),

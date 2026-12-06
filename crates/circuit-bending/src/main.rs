@@ -6,6 +6,7 @@ mod audio;
 mod export;
 mod font;
 mod midi;
+mod pad;
 mod ui;
 
 use bent_core::{Command, Contact};
@@ -70,8 +71,6 @@ struct App {
     export: Arc<export::Status>,
     _audio: audio::Output,
 
-    /// 0..8 on the front of the board, 8..16 on the back.
-    circuit: u8,
     keys: HashMap<KeyCode, Contact>,
     mods: ModifiersState,
     knob_sel: Option<u8>,
@@ -85,6 +84,8 @@ struct App {
     right: bool,
 
     last_input: Instant,
+    /// `Shared::activity` as last seen: MIDI and gamepads count as touching it.
+    activity: u32,
     attract: bool,
     attract_next: Instant,
     next_frame: Instant,
@@ -94,6 +95,15 @@ struct App {
 impl App {
     fn send(&mut self, c: Command) {
         let _ = self.tx.push(c);
+    }
+
+    /// The picked circuit: 0..8 on the front of the board, 8..16 on the back.
+    /// It lives in `Shared` because MIDI controllers and gamepads change it too.
+    fn circuit(&self) -> u8 {
+        self.shared.circuit.load(Relaxed) & 15
+    }
+    fn set_circuit(&self, c: u8) {
+        self.shared.circuit.store(c & 15, Relaxed);
     }
 
     fn rand(&mut self) -> u32 {
@@ -146,7 +156,7 @@ impl App {
 
         if let Some(p) = POINTS.iter().position(|k| *k == code) {
             if down {
-                let byte = (self.circuit as Contact) << 5 | p as Contact;
+                let byte = (self.circuit() as Contact) << 5 | p as Contact;
                 self.keys.insert(code, byte);
                 self.send(Command::Touch(byte, 0.9));
             } else if let Some(byte) = self.keys.remove(&code) {
@@ -157,7 +167,7 @@ impl App {
         if let Some(c) = CIRCUIT_KEYS.iter().position(|k| *k == code) {
             if down {
                 // stay on whichever side of the board is up
-                self.circuit = (self.circuit & 8) | c as u8;
+                self.set_circuit((self.circuit() & 8) | c as u8);
             }
             return;
         }
@@ -179,7 +189,7 @@ impl App {
                 let s = self.rand();
                 self.send(Command::ShortIt(s));
             }
-            (Digit9 | Numpad9, true) => self.circuit ^= 8, // flip the board over
+            (Digit9 | Numpad9, true) => self.set_circuit(self.circuit() ^ 8), // flip the board over
             (Backslash | IntlBackslash, true) => {
                 // stuck? a fresh groove, already playing
                 let s = self.rand();
@@ -291,6 +301,11 @@ impl App {
         if !self.opts.kiosk {
             return;
         }
+        let a = self.shared.activity.load(Relaxed);
+        if a != self.activity {
+            self.activity = a;
+            self.touched();
+        }
         let now = Instant::now();
         if !self.attract && now - self.last_input > ATTRACT_AFTER {
             self.release_everything();
@@ -339,7 +354,7 @@ impl App {
         let view = ui::View {
             shared: &self.shared,
             scope: &self.scope,
-            circuit: self.circuit,
+            circuit: self.shared.circuit.load(Relaxed) & 15,
             knob_sel: self.knob_sel,
             kiosk: self.opts.kiosk,
             attract: self.attract,
@@ -480,7 +495,10 @@ fn main() {
 
     let taps = audio::Taps { scope: scope_tx, take: take_tx };
     let output = audio::start(ui_rx, midi_rx, taps, shared.clone());
-    midi::spawn(midi_tx, shared.clone(), learn.clone());
+    // MIDI devices and gamepads share one queue to the audio thread
+    let ext_tx = Arc::new(std::sync::Mutex::new(midi_tx));
+    midi::spawn(ext_tx.clone(), shared.clone(), learn.clone(), export_status.clone());
+    pad::spawn(ext_tx, shared.clone(), export_status.clone());
 
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -500,7 +518,6 @@ fn main() {
         learn,
         export: export_status,
         _audio: output,
-        circuit: 0,
         keys: HashMap::new(),
         mods: ModifiersState::empty(),
         knob_sel: None,
@@ -511,6 +528,7 @@ fn main() {
         left: false,
         right: false,
         last_input: now,
+        activity: 0,
         attract: false,
         attract_next: now,
         next_frame: now,

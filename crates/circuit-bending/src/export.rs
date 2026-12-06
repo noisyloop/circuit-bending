@@ -156,8 +156,12 @@ impl Status {
     pub fn say(&self, msg: impl Into<String>) {
         let msg = msg.into();
         eprintln!("export: {msg}");
+        self.note(msg);
+    }
+    /// Show a message on screen for a few seconds (MIDI, gamepads, exports).
+    pub fn note(&self, msg: impl Into<String>) {
         if let Ok(mut t) = self.toast.lock() {
-            *t = Some((msg, Instant::now()));
+            *t = Some((msg.into(), Instant::now()));
         }
     }
 }

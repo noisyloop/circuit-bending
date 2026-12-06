@@ -1,12 +1,13 @@
 [package]
 name = "circuit-bending"
-description = "A live circuit-bent noise instrument for Linux: keyboard, mouse and MIDI"
+description = "A live circuit-bent noise instrument for Linux: keyboard, mouse, MIDI controllers and gamepads"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["midi"]
+default = ["midi", "gamepad"]
+gamepad = ["dep:gilrs"]
 midi = ["dep:midir"]
 
 [dependencies]
@@ -16,3 +17,4 @@ rtrb = "0.3"
 winit = "0.30"
 softbuffer = "0.4"
 midir = { version = "0.10", optional = true }
+gilrs = { version = "0.11", optional = true }

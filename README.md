@@ -8,8 +8,8 @@ each side. On the front: **BYTEBEAT**, **CHIRP**, **SAMPLE+HOLD**, **RING**,
 over for **VOWEL BUZZ**, **BROKEN STRING**, **CHAOS**, **LFSR NOISE**,
 **TOY ORGAN**, **SIREN**, **BENT KICK** and **METAL**. Each circuit has 32
 places you can touch it.
-Your keyboard is the board and your mouse is your hand. A MIDI controller is
-welcome but never needed.
+Your keyboard is the board and your mouse is your hand. MIDI controllers, DJ
+controllers and gamepads are welcome but never needed.
 
 It is a simulation: everything is generated in software. It never touches real
 hardware, needs no root, and the output always runs through a DC blocker and a
@@ -29,8 +29,8 @@ Or right-click it, tick *Allow executing as program* under Properties, and
 double-click it.
 
 It runs on 64-bit Linux (x86_64) with glibc 2.35 or newer: Ubuntu 22.04+,
-Debian 12+, Fedora 36+, Arch, CachyOS, Mint 21+ and the like. It uses ALSA and
-libxkbcommon-x11, which desktop systems already have. If a minimal system can't
+Debian 12+, Fedora 36+, Arch, CachyOS, Mint 21+ and the like. It uses ALSA,
+libudev and libxkbcommon-x11, which desktop systems already have. If a minimal system can't
 open a window, install `libxkbcommon-x11`.
 
 ## Play
@@ -106,22 +106,91 @@ a separate writer thread does, so recording can't cause clicks.
 
 CLOCK (step length), PITCH WIRE, BIT ROT, SAMPLE STARVE, FEEDBACK LOOP, STUTTER.
 
-### MIDI (optional)
+## Controllers (optional)
 
-Controllers are picked up automatically, including ones plugged in while it runs.
+MIDI controllers and gamepads are picked up the moment they're plugged in, even
+while it runs, with nothing to set up. The top bar shows `MIDI n` / `GAMEPAD n`,
+and a message at the bottom says what was found.
 
-- **Notes:** note *n* touches point *n*×2 (16 notes per circuit). Channel 1 plays the
-  front of the board, channel 2 the back. Velocity sets drive.
-- **Pitch bend:** the pitch wire, ±1 octave.
-- **CC 20–25:** the six bend points. **CC 1:** feedback.
-- **Learn:** hold `F1`–`F6` and move any knob on the controller.
-- **Clock / Start / Stop:** the loop follows your drum machine in sixteenths.
+### Any MIDI controller
+
+- **Keys and pads:** note *n* touches point *n*×2 (16 notes per circuit), so the
+  octave buttons move you across circuits. Channel 1 plays the front of the
+  board, channel 2 the back. Velocity sets drive.
+- **Knobs and faders map themselves:** the first one you turn becomes the pitch
+  wire, the next bit rot, then feedback, sample starve, stutter and clock. The
+  screen says which (`MPK25: CC 74 -> PITCH WIRE`). Buttons are left alone.
+- **CC 20–25** are the six bend points and **CC 1** (mod wheel) is feedback, if
+  your controller already sends those.
+- **Learn:** hold `F1`–`F6` and move a control to give it that bend point instead.
+- **High-resolution faders** (14-bit, as on DJ gear) are read smoothly.
+- **Pitch bend:** the pitch wire, ±1 octave. **Sustain pedal:** latch.
+- **Transport:** play / stop buttons that send MMC (most keyboards, like the
+  Akai MPK25) start and stop the loop. MIDI clock / start / stop: the loop
+  follows your drum machine in sixteenths.
+
+Mappings last until you quit.
+
+### Pioneer DJ controllers (DDJ-REV1, DDJ-400, DDJ-FLX4 …)
+
+Anything named `DDJ` gets a DJ layout:
+
+| Control | Does |
+|---|---|
+| Pads, left deck | touch the circuit you picked: 8 pads × 4 pad modes = all 32 points |
+| Pads, right deck | the same, on the circuit behind it on the back of the board; play both decks to bridge them |
+| Jog wheel platter | scratch: bends the pitch and throws sparks, springs back when you let go |
+| Jog wheel outer ring | nudges the clock |
+| Shift + jog | loop longer / shorter |
+| Play | play / stop |
+| Cue | roll the dice (Shift + Cue: short it) |
+| Sync | bend points back to normal |
+| Headphone cue button (hold) | stutter |
+| Browse knob / press | pick a circuit / flip the board |
+| Load 1 / Load 2 | front / back of the board |
+| Tempo faders | pitch wire (left), clock (right) |
+| Channel faders | bit rot (1), sample starve (2) |
+| Crossfader | feedback loop |
+| Filter, left | stutter |
+| Beat FX on | a burst of sparks |
+| Everything else (EQ, trim …) | maps itself like any other knob |
+
+The numbers come from the DDJ-400, which the DDJ-REV1 is reported to share
+almost entirely; this hasn't been tried on a REV1 yet. If a control doesn't do
+what the table says, it still works: an unknown button touches a point and an
+unknown knob maps itself.
+
+Many DDJs are also a sound card. To play through it, pick it as the output
+device in your system's sound settings (or `pavucontrol`); circuit-bending
+plays through the default output. If it isn't listed, `aplay -l` shows whether
+Linux sees it.
+
+### Gamepads (PS4, PS5, Xbox, Switch Pro …)
+
+| Control | Does |
+|---|---|
+| Cross / Circle / Square / Triangle (A / B / X / Y) | touch four points; hold two to bridge them |
+| D-pad up / down | pick a circuit |
+| D-pad left / right | move the face buttons to the next four points |
+| L1 | flip the board |
+| R1 (hold) | latch |
+| Left stick | pitch wire (X), bit rot (Y) |
+| Right stick | sample starve (X), feedback loop (Y) |
+| L2 | stutter |
+| R2 | sparks, harder the further you pull |
+| Options / Start | play / stop |
+| Share / Select | roll the dice |
+| PS / Guide | panic |
+| L3 / R3 | short it / bend points back to normal |
+
+The sticks push the bend points along and leave them where they are when you
+let go. USB and Bluetooth both work.
 
 ## Build
 
 ```sh
 # Arch / CachyOS
-sudo pacman -S --needed rust alsa-lib libxkbcommon-x11
+sudo pacman -S --needed rust alsa-lib libxkbcommon-x11 systemd-libs
 cargo run --release
 ```
 
@@ -166,7 +235,8 @@ Kiosk mode:
 
 - runs fullscreen and can't be closed by accident (`Ctrl+Alt+Shift+Q` quits)
 - caps the volume
-- turns off exporting, so strangers can't fill the disk
+- turns off exporting
+- counts playing a MIDI controller or gamepad as someone being there, so strangers can't fill the disk
 - after 3 minutes untouched, rolls the dice and plays itself until someone walks up, then hands control back with the bend points reset
 
 To boot straight into it with [cage](https://github.com/cage-kiosk/cage):
@@ -181,7 +251,8 @@ sudo systemctl enable --now circuit-bending-kiosk@<user>.service
 ```
 crates/bent-core        no_std sound engine: 16 circuits, bend chain, sequencer, dice.
                         No allocation, no OS, so it can move to a microcontroller later.
-crates/circuit-bending  the Linux app: audio (cpal), MIDI (midir), window (winit + softbuffer)
+crates/circuit-bending  the Linux app: audio (cpal), MIDI (midir), gamepads (gilrs),
+                        window (winit + softbuffer)
 pkg/                    PKGBUILD, .desktop entry, kiosk service
 ```
 
@@ -191,4 +262,5 @@ Render a test file without a sound card:
 cargo run --release -p bent-core --example render -- out.wav 20
 ```
 
-Build without MIDI: `cargo build --release --no-default-features`.
+Build without MIDI and gamepads: `cargo build --release --no-default-features`
+(or keep one: `--features midi`, `--features gamepad`).
